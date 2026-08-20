@@ -930,7 +930,8 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
                         className={styles.expandToggle}
                         onClick={() => setExpandedMsgs(prev => {
                           const next = new Set(prev)
-                          isExpanded ? next.delete(key) : next.add(key)
+                          if (isExpanded) next.delete(key)
+                          else next.add(key)
                           return next
                         })}
                       >
@@ -969,7 +970,8 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
                         className={styles.expandToggle}
                         onClick={() => setExpandedMsgs(prev => {
                           const next = new Set(prev)
-                          isExpanded ? next.delete(key) : next.add(key)
+                          if (isExpanded) next.delete(key)
+                          else next.add(key)
                           return next
                         })}
                       >

@@ -268,7 +268,8 @@ function McpPage({ refreshKey }: { refreshKey?: number }) {
                         className={styles.toolGroupHeader}
                         onClick={() => setExpandedGroups(prev => {
                           const next = new Set(prev)
-                          isOpen ? next.delete(category) : next.add(category)
+                          if (isOpen) next.delete(category)
+                          else next.add(category)
                           return next
                         })}
                       >

@@ -2255,7 +2255,7 @@ function queryMcpTools(command: string, args: string[], env: Record<string, stri
     let buffer = ''
     let initDone = false
     const tools: McpTool[] = []
-    const timer = setTimeout(() => { try { proc.kill() } catch {} resolve(tools) }, timeoutMs)
+    const timer = setTimeout(() => { try { proc.kill() } catch { /* process already exited */ } resolve(tools) }, timeoutMs)
 
     proc.stdout?.on('data', (chunk: Buffer) => {
       buffer += chunk.toString()
@@ -2281,7 +2281,7 @@ function queryMcpTools(command: string, args: string[], env: Record<string, stri
               }
             }
             clearTimeout(timer)
-            try { proc.kill() } catch {}
+            try { proc.kill() } catch { /* process already exited */ }
             resolve(tools)
           }
         } catch { /* not valid JSON yet */ }
