@@ -335,6 +335,12 @@ The Tron-inspired colour palette is defined as CSS custom properties in `src/ind
 
 ## 📝 Changelog
 
+### v0.39.4
+
+- **Security: all known dependency vulnerabilities resolved.** `npm audit` now reports zero advisories (previously 16 — 1 critical, 14 high, 1 moderate), covering `tar`, `postcss`, `nanoid`, `brace-expansion`, `js-yaml`, `app-builder-lib` and `extract-zip`.
+- **Electron upgraded to 41.x**, picking up the latest Chromium security fixes, alongside `electron-builder` 26.15, `marked` 18 and refreshed type packages.
+- **Lint toolchain modernised** — ESLint 10 with flat config (`eslint.config.js`) and `typescript-eslint` 8.
+
 ### v0.39.3
 
 - **Fixed: token metrics restored in the Sessions view.** Copilot CLI ~1.0.70 stopped writing the `Utilization X% (used/total tokens)` lines to its process logs, which caused token panels to disappear. GridWatch now reads token data directly from each session's `events.jsonl`.
