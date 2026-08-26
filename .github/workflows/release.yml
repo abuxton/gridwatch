@@ -13,17 +13,18 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
   create-release:
     runs-on: ubuntu-latest
-    outputs:
-      upload_url: ${{ steps.create.outputs.upload_url }}
     steps:
       - uses: softprops/action-gh-release@v2
-        id: create
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
-          draft: false
+          draft: true
           generate_release_notes: true
 
   release-mac:
@@ -53,7 +54,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
+          draft: true
           files: release/**/*.dmg
+          fail_on_unmatched_files: true
 
   release-win:
     needs: create-release
@@ -81,4 +84,16 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
+          draft: true
           files: release/**/*-Setup.exe
+          fail_on_unmatched_files: true
+
+  publish-release:
+    needs: [release-mac, release-win]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest
