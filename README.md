@@ -335,6 +335,13 @@ The Tron-inspired colour palette is defined as CSS custom properties in `src/ind
 
 ## 📝 Changelog
 
+### v0.39.5
+
+- **Fixed: main-process crash on large session histories.** The session scan read every `events.jsonl` fully into memory — over 1 GB across a mature `~/.copilot/session-state` tree, with individual files exceeding 80 MB — for all sessions concurrently. This exhausted the V8 heap and killed the app. Session logs are now streamed line by line, with bounded scan concurrency and de-duplication of overlapping scans.
+- **Much faster refreshes.** Parsed session data is cached against each file's size and modification time, so a refresh only re-reads sessions that actually changed: a warm rescan drops from ~8 s to under 200 ms.
+- **Snappier UI.** The 30-second poll no longer forces every page to recompute and re-render when nothing has changed, prompt history no longer triggers a layout measurement per message on every render, and hovering the activity heatmap no longer re-renders the charts. Polling also pauses while the window is hidden.
+- **Faster start-up** — the initial bundle shrank from 717 KB to 226 KB by code-splitting the chart and markdown pages.
+
 ### v0.39.4
 
 - **Security: all known dependency vulnerabilities resolved.** `npm audit` now reports zero advisories (previously 16 — 1 critical, 14 high, 1 moderate), covering `tar`, `postcss`, `nanoid`, `brace-expansion`, `js-yaml`, `app-builder-lib` and `extract-zip`.
