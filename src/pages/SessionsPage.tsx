@@ -1,10 +1,12 @@
-import { useState, useEffect, useRef, useMemo, useCallback, memo } from 'react'
+import { useState, useEffect, useRef, useMemo, memo } from 'react'
 import type { MouseEvent as ReactMouseEvent } from 'react'
 import type { SessionSummary, SessionDetail } from '../types/session'
 import TagInput from '../components/TagInput'
+import ClampedText from '../components/ClampedText'
 import styles from './SessionsPage.module.css'
 
 const PAGE_SIZE = 20
+const PROMPT_PAGE_SIZE = 25 // prompt-history messages rendered per "show more" step
 const SEARCH_DEBOUNCE_MS = 250
 
 interface Props {
@@ -88,33 +90,8 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
   const [transferContent, setTransferContent] = useState<string | null>(null)
   const [copiedResume, setCopiedResume] = useState(false)
   const [copiedTransfer, setCopiedTransfer] = useState<string | null>(null)
-  const [expandedMsgs, setExpandedMsgs] = useState<Set<string>>(new Set())
-  const [overflowingMsgs, setOverflowingMsgs] = useState<Set<string>>(new Set())
   const [expandedCompactions, setExpandedCompactions] = useState<Set<number>>(new Set())
-  const msgRefs = useRef<Map<string, HTMLDivElement>>(new Map())
-
-  const measureOverflow = useCallback((key: string, el: HTMLDivElement | null) => {
-    if (el) {
-      msgRefs.current.set(key, el)
-      const isTruncated = el.scrollHeight > el.clientHeight + 1
-      setOverflowingMsgs(prev => {
-        if (isTruncated && !prev.has(key)) {
-          const next = new Set(prev)
-          next.add(key)
-          return next
-        }
-        if (!isTruncated && prev.has(key)) {
-          const next = new Set(prev)
-          next.delete(key)
-          return next
-        }
-        return prev
-      })
-    } else {
-      msgRefs.current.delete(key)
-    }
-  }, [])
-
+  const [promptLimit, setPromptLimit] = useState(PROMPT_PAGE_SIZE)
   // Debounce search input to avoid recomputing filters on every keystroke
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedSearch(search), SEARCH_DEBOUNCE_MS)
@@ -128,9 +105,8 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
     setTransfers([])
     setExpandedTransfer(null)
     setTransferContent(null)
-    setExpandedMsgs(new Set())
-    setOverflowingMsgs(new Set())
     setExpandedCompactions(new Set())
+    setPromptLimit(PROMPT_PAGE_SIZE)
     setSessionDetail(null)
     if (selectedSession) {
       window.gridwatchAPI.listTransfers(selectedSession.id).then(setTransfers)
@@ -361,6 +337,13 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
   const reversedMessages = useMemo(
     () => sessionDetail ? [...sessionDetail.userMessages].reverse() : [],
     [sessionDetail?.userMessages]
+  )
+  // Render the prompt history incrementally — a long session can hold hundreds of messages,
+  // and mounting them all at once is a large DOM and layout cost for content that is
+  // off-screen anyway.
+  const visibleMessages = useMemo(
+    () => reversedMessages.slice(0, promptLimit),
+    [reversedMessages, promptLimit]
   )
   const visibleFiles = useMemo(
     () => sessionDetail ? sessionDetail.filesModified.slice(0, 20) : [],
@@ -909,38 +892,32 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
                 PROMPT HISTORY ({sessionDetail!.userMessages.length})
                 <span className={styles.infoTip} data-tip="Every message you typed in this session, parsed from events.jsonl. Shown newest first.">ⓘ</span>
               </div>
-              {reversedMessages.map((msg, i) => {
-                const key = `prompt-${i}`
-                const isExpanded = expandedMsgs.has(key)
-                return (
-                  <div key={i} className={styles.rewindItem}>
-                    <div
-                      ref={el => !isExpanded && measureOverflow(key, el)}
-                      className={isExpanded ? styles.rewindMsgExpanded : styles.rewindMsg}
-                    >
-                      {msg.content}
-                      {msg.model && (
-                        <span className={`${styles.modelBadge} ${msg.model.includes('opus') ? styles.modelPremium : msg.model.includes('haiku') ? styles.modelFast : ''}`}>
-                          {msg.model.replace('claude-', '').replace('gpt-', '')}
-                        </span>
-                      )}
-                    </div>
-                    {(isExpanded || overflowingMsgs.has(key)) && (
-                      <button
-                        className={styles.expandToggle}
-                        onClick={() => setExpandedMsgs(prev => {
-                          const next = new Set(prev)
-                          if (isExpanded) next.delete(key)
-                          else next.add(key)
-                          return next
-                        })}
-                      >
-                        {isExpanded ? '▾ Show less' : '▸ Show more'}
-                      </button>
+              {visibleMessages.map((msg, i) => (
+                <div key={i} className={styles.rewindItem}>
+                  <ClampedText
+                    className={styles.rewindMsg}
+                    expandedClassName={styles.rewindMsgExpanded}
+                    toggleClassName={styles.expandToggle}
+                    measureKey={msg.content}
+                  >
+                    {msg.content}
+                    {msg.model && (
+                      <span className={`${styles.modelBadge} ${msg.model.includes('opus') ? styles.modelPremium : msg.model.includes('haiku') ? styles.modelFast : ''}`}>
+                        {msg.model.replace('claude-', '').replace('gpt-', '')}
+                      </span>
                     )}
-                  </div>
-                )
-              })}
+                  </ClampedText>
+                </div>
+              ))}
+              {reversedMessages.length > visibleMessages.length && (
+                <button
+                  className={styles.expandToggle}
+                  onClick={() => setPromptLimit((n) => n + PROMPT_PAGE_SIZE)}
+                >
+                  ▸ Show {Math.min(PROMPT_PAGE_SIZE, reversedMessages.length - visibleMessages.length)} more
+                  {' '}of {reversedMessages.length - visibleMessages.length}
+                </button>
+              )}
             </div>
           )}
 
@@ -951,36 +928,21 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
                 REWIND HISTORY ({sessionDetail!.rewindSnapshots.length})
                 <span className={styles.infoTip} data-tip="Checkpoint snapshots saved by Copilot CLI at key moments. Each captures the workspace state (files, branch) so you can rewind to that point.">ⓘ</span>
               </div>
-              {sessionDetail!.rewindSnapshots.map((snap) => {
-                const key = `rewind-${snap.snapshotId}`
-                const isExpanded = expandedMsgs.has(key)
-                return (
-                  <div key={snap.snapshotId} className={styles.rewindItem}>
-                    <div className={styles.rewindTime}>
-                      {snap.timestamp ? new Date(snap.timestamp).toLocaleString() : '—'}
-                      {snap.gitBranch && ` · ${snap.gitBranch}`}
-                      {` · ${snap.fileCount} files`}
-                    </div>
-                    <div
-                      ref={el => !isExpanded && measureOverflow(key, el)}
-                      className={isExpanded ? styles.rewindMsgExpanded : styles.rewindMsg}
-                    >{snap.userMessage}</div>
-                    {(isExpanded || overflowingMsgs.has(key)) && (
-                      <button
-                        className={styles.expandToggle}
-                        onClick={() => setExpandedMsgs(prev => {
-                          const next = new Set(prev)
-                          if (isExpanded) next.delete(key)
-                          else next.add(key)
-                          return next
-                        })}
-                      >
-                        {isExpanded ? '▾ Show less' : '▸ Show more'}
-                      </button>
-                    )}
+              {sessionDetail!.rewindSnapshots.map((snap) => (
+                <div key={snap.snapshotId} className={styles.rewindItem}>
+                  <div className={styles.rewindTime}>
+                    {snap.timestamp ? new Date(snap.timestamp).toLocaleString() : '—'}
+                    {snap.gitBranch && ` · ${snap.gitBranch}`}
+                    {` · ${snap.fileCount} files`}
                   </div>
-                )
-              })}
+                  <ClampedText
+                    className={styles.rewindMsg}
+                    expandedClassName={styles.rewindMsgExpanded}
+                    toggleClassName={styles.expandToggle}
+                    measureKey={snap.userMessage}
+                  >{snap.userMessage}</ClampedText>
+                </div>
+              ))}
             </div>
           )}
 

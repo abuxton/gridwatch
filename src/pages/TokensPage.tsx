@@ -188,16 +188,12 @@ function TokensPage({ sessions }: Props) {
               </tr>
             </thead>
             <tbody>
-              {sortedSessions.map((s, i) => {
+              {sortedSessions.map((s) => {
                   const pct = s.peakUtilisation
                   const repo = s.repository || basename(s.cwd)
                   const summary = s.summary || s.lastUserMessage || '—'
                   return (
-                    <tr
-                      key={s.id}
-                      className={styles.tableRow}
-                      style={{ background: i % 2 === 1 ? 'color-mix(in srgb, var(--tron-cyan) 2%, transparent)' : undefined }}
-                    >
+                    <tr key={s.id} className={styles.tableRow}>
                       <td className={styles.tdSummary}>{summary}</td>
                       <td className={styles.tdRepo}>{repo}</td>
                       <td className={styles.tdRight}>{s.peakTokens.toLocaleString()}</td>

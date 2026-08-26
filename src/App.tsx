@@ -1,20 +1,22 @@
-import { useState, useEffect, Component, lazy, Suspense } from 'react'
+import { useState, useEffect, useCallback, useRef, Component, lazy, Suspense } from 'react'
 import type { ReactNode } from 'react'
 import type { SessionSummary } from './types/session'
 import styles from './App.module.css'
 import logoWordmark from './assets/logo-wordmark.svg'
 import logoWordmarkPrograms from './assets/logo-wordmark-programs.svg'
 import SessionsPage from './pages/SessionsPage'
-import TokensPage from './pages/TokensPage'
-import ActivityPage from './pages/ActivityPage'
 import SettingsPage, { loadSettings, applySettings } from './pages/SettingsPage'
 import InsightsPage from './pages/InsightsPage'
 import TransferPage from './pages/TransferPage'
-import SkillsPage from './pages/SkillsPage'
-const SkillGraphPage = lazy(() => import('./pages/SkillGraphPage'))
 import McpPage from './pages/McpPage'
 import LspPage from './pages/LspPage'
-import AgentsPage from './pages/AgentsPage'
+// Pages carrying heavy dependencies are code-split so they stay out of the initial bundle:
+// Recharts (Tokens/Activity), marked + dompurify (Skills/Agents), and the graph renderer.
+const TokensPage = lazy(() => import('./pages/TokensPage'))
+const ActivityPage = lazy(() => import('./pages/ActivityPage'))
+const SkillsPage = lazy(() => import('./pages/SkillsPage'))
+const AgentsPage = lazy(() => import('./pages/AgentsPage'))
+const SkillGraphPage = lazy(() => import('./pages/SkillGraphPage'))
 import type { AppSettings } from './pages/SettingsPage'
 
 // Error boundary to catch render errors in page components
@@ -57,6 +59,31 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'settings', label: 'SETTINGS', icon: '⚙' },
 ]
 
+// Shallow equality over the fields that drive the UI. Cheap enough to run on every poll
+// (323 sessions) and avoids a full re-render tree when the data is unchanged.
+function summariesEqual(a: SessionSummary[], b: SessionSummary[]): boolean {
+  if (a === b) return true
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]
+    const y = b[i]
+    if (x.id !== y.id
+      || x.updatedAt !== y.updatedAt
+      || x.summary !== y.summary
+      || x.pinned !== y.pinned
+      || x.notes !== y.notes
+      || x.turnCount !== y.turnCount
+      || x.peakTokens !== y.peakTokens
+      || x.tags.length !== y.tags.length
+      || x.autoTags.length !== y.autoTags.length
+      || x.tags.some((t, j) => t !== y.tags[j])
+      || x.autoTags.some((t, j) => t !== y.autoTags[j])) {
+      return false
+    }
+  }
+  return true
+}
+
 function App() {
   const [activePage, setActivePage] = useState('sessions')
   const [sessions, setSessions] = useState<SessionSummary[]>([])
@@ -71,29 +98,68 @@ function App() {
     return s
   })
 
-  const navigateToAgent = (agentName: string) => {
+  const navigateToAgent = useCallback((agentName: string) => {
     setFocusAgent(agentName)
     setActivePage('agents')
-  }
+  }, [])
 
-  const navigateToSkill = (skillName: string) => {
+  const navigateToSkill = useCallback((skillName: string) => {
     setFocusSkill(skillName)
     setActivePage('skills')
-  }
+  }, [])
+
+  const clearFocusAgent = useCallback(() => setFocusAgent(null), [])
+  const clearFocusSkill = useCallback(() => setFocusSkill(null), [])
 
   const [refreshKey, setRefreshKey] = useState(0)
 
-  const load = () => {
-    setRefreshKey((k) => k + 1)
+  const loadInFlight = useRef(false)
+  const loadPending = useRef(false)
+
+  // Stable across renders so memo()'d pages aren't invalidated on every App render.
+  const load = useCallback(() => {
+    if (loadInFlight.current) {
+      // Coalesce rather than drop: `load` is also the post-mutation refresh (rename, tags,
+      // pin), and silently discarding it would leave the change invisible until the next poll.
+      loadPending.current = true
+      return
+    }
+    loadInFlight.current = true
     window.gridwatchAPI.getSessionSummaries().then((data) => {
-      setSessions(data)
+      // Replace the array only when something actually changed. A fresh array identity on
+      // every poll invalidated every useMemo([sessions]) in every page, causing a full
+      // recompute-and-re-render pulse every 30 seconds even when nothing had changed.
+      setSessions((prev) => (summariesEqual(prev, data) ? prev : data))
       setLoading(false)
-    }).catch(() => setLoading(false))
-  }
+    }).catch(() => setLoading(false)).finally(() => {
+      loadInFlight.current = false
+      if (loadPending.current) {
+        loadPending.current = false
+        load()
+      }
+    })
+  }, [])
 
   useEffect(() => {
     load()
-    const interval = setInterval(load, 30_000)
+    // Skip polling while the window is hidden — a background window doesn't need fresh data
+    // and the scan is expensive. Refresh immediately when it becomes visible again.
+    const tick = () => { if (!document.hidden) load() }
+    const interval = setInterval(tick, 30_000)
+    document.addEventListener('visibilitychange', tick)
+    return () => {
+      clearInterval(interval)
+      document.removeEventListener('visibilitychange', tick)
+    }
+  }, [load])
+
+  // Skills / MCP / LSP / Agents data only changes on user action or external edits, so it is
+  // refreshed on a much slower cadence than the session poll. Re-fetching it every 30s
+  // re-spawned MCP server processes and re-read logs for no benefit.
+  useEffect(() => {
+    const interval = setInterval(() => {
+      if (!document.hidden) setRefreshKey((k) => k + 1)
+    }, 300_000)
     return () => clearInterval(interval)
   }, [])
 
@@ -110,19 +176,21 @@ function App() {
     }).catch(() => {})
   }, [])
 
+  const pageFallback = <div className={styles.loading}>LOADING…</div>
+
   const renderPage = () => {
     if (loading) {
       return <div className={styles.loading}>LOADING SESSIONS…</div>
     }
     switch (activePage) {
       case 'sessions': return <SessionsPage sessions={sessions} onSessionRenamed={load} />
-      case 'tokens': return <TokensPage sessions={sessions} />
-      case 'activity': return <ActivityPage sessions={sessions} />
-      case 'skills': return <SkillsPage refreshKey={refreshKey} onNavigateToAgent={navigateToAgent} focusSkill={focusSkill} onFocusHandled={() => setFocusSkill(null)} />
+      case 'tokens': return <Suspense fallback={pageFallback}><TokensPage sessions={sessions} /></Suspense>
+      case 'activity': return <Suspense fallback={pageFallback}><ActivityPage sessions={sessions} /></Suspense>
+      case 'skills': return <Suspense fallback={pageFallback}><SkillsPage refreshKey={refreshKey} onNavigateToAgent={navigateToAgent} focusSkill={focusSkill} onFocusHandled={clearFocusSkill} /></Suspense>
       case 'graph': return <Suspense fallback={<div className={styles.loading}>LOADING GRAPH…</div>}><SkillGraphPage refreshKey={refreshKey} onNavigateToSkill={navigateToSkill} onNavigateToAgent={navigateToAgent} /></Suspense>
       case 'mcp': return <McpPage refreshKey={refreshKey} />
       case 'lsp': return <LspPage refreshKey={refreshKey} />
-      case 'agents': return <AgentsPage sessions={sessions} refreshKey={refreshKey} focusAgent={focusAgent} onFocusHandled={() => setFocusAgent(null)} />
+      case 'agents': return <Suspense fallback={pageFallback}><AgentsPage sessions={sessions} refreshKey={refreshKey} focusAgent={focusAgent} onFocusHandled={clearFocusAgent} /></Suspense>
       case 'insights': return <InsightsPage sessions={sessions} />
       case 'transfer': return <TransferPage sessions={sessions} />
       case 'settings': return <SettingsPage settings={appSettings} onChange={setAppSettings} />

@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import os from 'node:os'
 import fs from 'node:fs'
+import readline from 'node:readline'
 import https from 'node:https'
 import { randomUUID, createHash } from 'node:crypto'
 import type { SessionData, SessionSummary, SessionDetail, TokenDataPoint, RewindSnapshot, CompactionEvent, ContextCostItem } from '../src/types/session'
@@ -140,6 +141,14 @@ const SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/
 
 // ── IPC response cache ────────────────────────────────────────────────────────
 let sessionsCache: { data: SessionData[]; timestamp: number } | null = null
+
+// Coalesce concurrent scans. Several IPC handlers funnel into loadAllSessions
+// (get-summaries on the 30s poll, get-detail on session click, get-log-tokens on the Tokens
+// page). Without this, a scan that outlives the poll interval lets a second, third and fourth
+// full scan start while the first is still running — each holding its own copy of the parsed
+// session tree. That multiplied peak memory and was a direct contributor to the main-process
+// OOM crash.
+let sessionsInFlight: Promise<SessionData[]> | null = null
 const CACHE_TTL = 60_000 // 60 seconds — exceeds the renderer's 30s auto-refresh so the
                          // periodic refresh is served from memory; user mutations (rename,
                          // archive, delete, tags, notes, orchestration) invalidate it eagerly.
@@ -148,10 +157,17 @@ let logTokensCache: { data: { date: string; tokens: number; utilisation: number 
 const LOG_TOKENS_CACHE_TTL = 15_000 // 15 seconds
 
 let mcpServersCache: { data: McpServerData[]; timestamp: number } | null = null
-const MCP_CACHE_TTL = 10_000 // 10 seconds
+const MCP_CACHE_TTL = 60_000 // 60 seconds — must exceed the renderer's poll interval, or
+                             // every poll is a guaranteed miss and re-scans the logs.
+
+// Bumped on every mutation. A scan that started before the bump must not be shared with
+// callers that came after it, and must not write its now-stale result into sessionsCache.
+let sessionsGeneration = 0
 
 function invalidateSessionsCache() {
   sessionsCache = null
+  sessionsGeneration++
+  sessionsInFlight = null
 }
 
 // ── Session gridwatch.json: serialised, atomic read-modify-write ───────────────
@@ -166,10 +182,16 @@ function sessionMetaPath(sessionId: string): string {
 }
 
 // Returns the parsed object, {} if missing, or null if the file exists but is unreadable/invalid.
-function readSessionMetaSync(file: string): Record<string, unknown> | null {
-  if (!fs.existsSync(file)) return {}
+// Async so a scan-tail burst of token-snapshot writes doesn't block the main-process event loop.
+async function readSessionMeta(file: string): Promise<Record<string, unknown> | null> {
+  let raw: string
   try {
-    const d = JSON.parse(fs.readFileSync(file, 'utf-8'))
+    raw = await fs.promises.readFile(file, 'utf-8')
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? {} : null
+  }
+  try {
+    const d = JSON.parse(raw)
     return d && typeof d === 'object' && !Array.isArray(d) ? (d as Record<string, unknown>) : {}
   } catch {
     return null
@@ -188,18 +210,73 @@ async function readTextMaybe(p: string): Promise<string | null> {
   }
 }
 
-async function statMtimeMaybe(p: string): Promise<Date | null> {
+// Cheap change-detection fingerprint (size + mtime) used to skip re-parsing unchanged files.
+// Returns null when the file is missing.
+async function fileFingerprint(p: string): Promise<string | null> {
   try {
-    return (await fs.promises.stat(p)).mtime
+    const st = await fs.promises.stat(p)
+    return `${st.size}:${st.mtimeMs}`
   } catch {
     return null
   }
 }
 
-function atomicWriteJson(file: string, data: unknown): void {
+// Stream a file line-by-line.
+//
+// IMPORTANT: never read events.jsonl with fs.readFile — a single session's log can be 80 MB+
+// and the whole session-state tree exceeds 1 GB. Loading those into V8 strings (and then
+// splitting them into per-line arrays) across hundreds of sessions concurrently exhausted the
+// heap and crashed the main process with a V8 fatal error. Streaming keeps peak memory flat
+// because only one line is resident at a time.
+async function forEachLine(p: string, onLine: (line: string) => void): Promise<boolean> {
+  let stream: fs.ReadStream
+  try {
+    stream = fs.createReadStream(p, { encoding: 'utf-8', highWaterMark: 1 << 16 })
+  } catch {
+    return false
+  }
+  try {
+    const rl = readline.createInterface({ input: stream, crlfDelay: Infinity })
+    try {
+      for await (const line of rl) onLine(line)
+    } finally {
+      rl.close()
+    }
+    return true
+  } catch {
+    return false
+  } finally {
+    stream.destroy()
+  }
+}
+
+// Run an async mapper over items with a bounded number of in-flight tasks. Unbounded
+// Promise.all over every session meant hundreds of concurrent file reads competing for I/O
+// and stacking their peak memory; a small pool is both faster and flat in memory.
+const SESSION_SCAN_CONCURRENCY = 8
+
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  mapper: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let cursor = 0
+  const workers = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
+    for (;;) {
+      const i = cursor++
+      if (i >= items.length) return
+      results[i] = await mapper(items[i])
+    }
+  })
+  await Promise.all(workers)
+  return results
+}
+
+async function atomicWriteJsonAsync(file: string, data: unknown): Promise<void> {
   const tmp = `${file}.tmp-${process.pid}-${Date.now()}`
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf-8')
-  fs.renameSync(tmp, file)
+  await fs.promises.writeFile(tmp, JSON.stringify(data, null, 2), 'utf-8')
+  await fs.promises.rename(tmp, file)
 }
 
 // Queue a read-modify-write for a session's gridwatch.json. The mutator receives the current
@@ -210,16 +287,22 @@ function mutateSessionMeta(
 ): Promise<void> {
   const file = sessionMetaPath(sessionId)
   const prev = metaWriteQueues.get(sessionId) ?? Promise.resolve()
-  const next = prev.then(() => {
+  const next = prev.then(async () => {
     try {
-      const existing = readSessionMetaSync(file)
+      const existing = await readSessionMeta(file)
       if (existing === null) return // unreadable/corrupt — don't clobber
       const updated = mutator(existing)
       if (updated === null) return
-      atomicWriteJson(file, updated)
+      await atomicWriteJsonAsync(file, updated)
     } catch { /* ignore write failures */ }
   })
-  metaWriteQueues.set(sessionId, next.catch(() => {}))
+  const settled = next.catch(() => {})
+  metaWriteQueues.set(sessionId, settled)
+  // Drop the queue entry once this write is the last one for the session, so the map
+  // doesn't grow for the lifetime of the app.
+  void settled.then(() => {
+    if (metaWriteQueues.get(sessionId) === settled) metaWriteQueues.delete(sessionId)
+  })
   return next
 }
 
@@ -501,12 +584,213 @@ async function buildContextCost(
   return result
 }
 
-async function loadAllSessions(): Promise<SessionData[]> {
+// ── Cached, streaming session file parsing ────────────────────────────────────
+//
+// A full scan touches every session's events.jsonl (>1 GB in total on an established
+// machine), but almost all of those files are immutable once a session ends. Each parse
+// result is therefore memoised against the file's size+mtime fingerprint, so a refresh only
+// re-reads the handful of sessions that actually changed.
+
+interface ParsedEvents {
+  turnCount: number
+  toolsUsed: string[]
+  copilotVersion?: string
+  lastUserMessage?: string
+  userMessages: { content: string; model?: string; timestamp?: string }[]
+  hasCodeReviewAgent: boolean
+  agentTypes: string[]
+  compactionSnapshots: { ts: string; pre: number; summary?: string; messages?: number }[]
+  compactionModel?: string
+  eventModelFallback?: string
+  shutdownTokens?: number
+  shutdownTokensTs?: string
+  shutdownModel?: string
+  baselineTokens?: number
+}
+
+interface ParsedRewind {
+  rewindSnapshots: RewindSnapshot[]
+  filesModified: string[]
+}
+
+interface SessionParseCacheEntry {
+  eventsFp?: string | null
+  events?: ParsedEvents
+  rewindFp?: string | null
+  rewind?: ParsedRewind
+}
+
+const sessionParseCache = new Map<string, SessionParseCacheEntry>()
+
+const EMPTY_PARSED_EVENTS: ParsedEvents = {
+  turnCount: 0,
+  toolsUsed: [],
+  userMessages: [],
+  hasCodeReviewAgent: false,
+  agentTypes: [],
+  compactionSnapshots: [],
+}
+
+// Parse a session's events.jsonl in a single streaming pass, extracting only the small
+// amount of data GridWatch needs. Events are never accumulated into an array — the file is
+// far too large for that (see forEachLine).
+async function parseEventsFile(eventsFile: string): Promise<ParsedEvents | null> {
+  const result: ParsedEvents = {
+    turnCount: 0,
+    toolsUsed: [],
+    userMessages: [],
+    hasCodeReviewAgent: false,
+    agentTypes: [],
+    compactionSnapshots: [],
+  }
+  const toolsUsed = new Set<string>()
+  const agentTypesUsed = new Set<string>()
+  let pendingCompactionTs: string | null = null
+  // events.jsonl is append-ordered, so a user message's model is the first
+  // tool.execution_complete model that appears after it. Tracked incrementally instead of
+  // buffering every tool event.
+  let awaitingModel: { content: string; model?: string; timestamp?: string }[] = []
+
+  const complete = await forEachLine(eventsFile, (line) => {
+    if (!line) return
+    if (line.includes('"agent_type":"code-review"')) result.hasCodeReviewAgent = true
+    const agentMatch = line.match(/"agent_type"\s*:\s*"([^"]+)"/)
+    if (agentMatch) agentTypesUsed.add(agentMatch[1])
+    if (!line.includes('session.start') && !line.includes('user.message') && !line.includes('tool.execution_start') && !line.includes('tool.execution_complete') && !line.includes('session.compaction_start') && !line.includes('session.compaction_complete') && !line.includes('session.shutdown')) return
+
+    let event: { type: string; data?: Record<string, unknown>; timestamp?: string }
+    try {
+      event = JSON.parse(line)
+    } catch {
+      return // skip malformed lines
+    }
+
+    if (event.type === 'session.start' && event.data?.copilotVersion) {
+      result.copilotVersion = event.data.copilotVersion as string
+    }
+    if (event.type === 'user.message') {
+      result.turnCount++
+      const msg = (event.data?.content || event.data?.message) as string | undefined
+      if (msg) {
+        const um = { content: msg, timestamp: event.timestamp }
+        result.userMessages.push(um)
+        awaitingModel.push(um)
+        // Skip system-injected skill-context blocks and empty messages when deriving the
+        // title fallback — they are not genuine user prompts.
+        if (msg.trim() && !msg.trimStart().startsWith('<skill-context')) {
+          result.lastUserMessage = msg
+        }
+      }
+    }
+    if (event.type === 'tool.execution_start' && event.data?.toolName) {
+      toolsUsed.add(event.data.toolName as string)
+    }
+    if (event.type === 'tool.execution_complete' && event.data?.model) {
+      const model = event.data.model as string
+      const ts = event.timestamp || ''
+      result.eventModelFallback = model
+      if (awaitingModel.length > 0) {
+        const stillWaiting: typeof awaitingModel = []
+        for (const um of awaitingModel) {
+          if (ts > (um.timestamp || '')) um.model = model
+          else stillWaiting.push(um)
+        }
+        awaitingModel = stillWaiting
+      }
+    }
+    if (event.type === 'session.compaction_start') {
+      pendingCompactionTs = event.timestamp || null
+      const dm = event.data?.model
+      if (typeof dm === 'string' && dm) result.compactionModel = dm
+      if (result.baselineTokens === undefined) {
+        const sys = event.data?.systemTokens
+        const tools = event.data?.toolDefinitionsTokens
+        if (typeof sys === 'number' && typeof tools === 'number') result.baselineTokens = sys + tools
+      }
+    }
+    if (event.type === 'session.compaction_complete') {
+      const d = event.data ?? {}
+      if (typeof d.model === 'string' && d.model) result.compactionModel = d.model
+      const pre = typeof d.preCompactionTokens === 'number' ? d.preCompactionTokens : 0
+      if (pre > 0) {
+        result.compactionSnapshots.push({
+          ts: pendingCompactionTs || event.timestamp || '',
+          pre,
+          summary: extractOverview(typeof d.summaryContent === 'string' ? d.summaryContent : undefined),
+          messages: typeof d.preCompactionMessagesLength === 'number' ? d.preCompactionMessagesLength : undefined,
+        })
+      }
+      pendingCompactionTs = null
+    }
+    if (event.type === 'session.shutdown') {
+      const d = event.data ?? {}
+      if (typeof d.currentTokens === 'number' && d.currentTokens > 0) {
+        result.shutdownTokens = d.currentTokens
+        result.shutdownTokensTs = event.timestamp
+      }
+      if (result.baselineTokens === undefined) {
+        const sys = d.systemTokens
+        const tools = d.toolDefinitionsTokens
+        if (typeof sys === 'number' && typeof tools === 'number') result.baselineTokens = sys + tools
+      }
+      const mm = d.modelMetrics
+      if (mm && typeof mm === 'object') {
+        const k = Object.keys(mm as Record<string, unknown>)[0]
+        if (k) result.shutdownModel = k
+      }
+    }
+  })
+
+  // A stream error (e.g. a transient EMFILE under concurrency) leaves a partial result.
+  // Returning null keeps it out of the cache so the next scan retries, rather than pinning a
+  // truncated parse to a fingerprint that will never change again.
+  if (!complete) return null
+
+  result.toolsUsed = Array.from(toolsUsed)
+  result.agentTypes = Array.from(agentTypesUsed)
+  return result
+}
+
+function parseRewindIndex(raw: string): ParsedRewind {
+  const rewindSnapshots: RewindSnapshot[] = []
+  const filesModified: string[] = []
+  try {
+    const rewindData = JSON.parse(raw)
+    if (Array.isArray(rewindData.snapshots)) {
+      for (const s of rewindData.snapshots) {
+        rewindSnapshots.push({
+          snapshotId: s.snapshotId ?? '',
+          userMessage: s.userMessage ?? '',
+          timestamp: s.timestamp ?? '',
+          gitBranch: s.gitBranch,
+          fileCount: s.fileCount ?? 0,
+        })
+      }
+    }
+    if (rewindData.filePathMap && typeof rewindData.filePathMap === 'object') {
+      filesModified.push(...Object.values<string>(rewindData.filePathMap))
+    }
+  } catch {
+    // ignore malformed index
+  }
+  return { rewindSnapshots, filesModified }
+}
+
+function loadAllSessions(): Promise<SessionData[]> {
   // Return cached result if fresh enough
   if (sessionsCache && Date.now() - sessionsCache.timestamp < CACHE_TTL) {
-    return sessionsCache.data
+    return Promise.resolve(sessionsCache.data)
   }
+  if (sessionsInFlight) return sessionsInFlight
+  const generation = sessionsGeneration
+  const scan = scanAllSessions(generation).finally(() => {
+    if (sessionsInFlight === scan) sessionsInFlight = null
+  })
+  sessionsInFlight = scan
+  return scan
+}
 
+async function scanAllSessions(generation: number): Promise<SessionData[]> {
   try {
     const sessionStateDir = path.join(os.homedir(), '.copilot', 'session-state')
     const logDir = path.join(os.homedir(), '.copilot', 'logs')
@@ -527,13 +811,26 @@ async function loadAllSessions(): Promise<SessionData[]> {
     // read once per scan rather than once per session sharing that repo.
     const contextCostCache = new Map<string, { items: ContextCostItem[]; totalTokens: number }>()
 
-    // Parse all sessions concurrently with non-blocking I/O so the main process stays responsive.
-    const sessionPromises = entries.map((entry) => (async (): Promise<SessionData | null> => {
+    // Drop cache entries for sessions that no longer exist so the map can't grow unbounded.
+    const liveEntries = new Set(entries)
+    for (const key of sessionParseCache.keys()) {
+      if (!liveEntries.has(key)) sessionParseCache.delete(key)
+    }
+
+    // Parse sessions with bounded concurrency and non-blocking, streaming I/O so the main
+    // process stays responsive and peak memory stays flat regardless of session count.
+    const results = await mapWithConcurrency(entries, SESSION_SCAN_CONCURRENCY, async (entry): Promise<SessionData | null> => {
       try {
         const sessionDir = path.join(sessionStateDir, entry)
         const workspaceFile = path.join(sessionDir, 'workspace.yaml')
         const yamlContent = await readTextMaybe(workspaceFile)
         if (yamlContent === null) return null
+
+        let cacheEntry = sessionParseCache.get(entry)
+        if (!cacheEntry) {
+          cacheEntry = {}
+          sessionParseCache.set(entry, cacheEntry)
+        }
 
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         let workspace: any = {}
@@ -547,154 +844,78 @@ async function loadAllSessions(): Promise<SessionData[]> {
           }
         }
 
-        // Parse events.jsonl — only parse lines containing event types we care about
-        let turnCount = 0
-        const toolsUsed = new Set<string>()
-        let copilotVersion: string | undefined
-        let lastUserMessage: string | undefined
-        const userMessages: { content: string; model?: string; timestamp?: string }[] = []
-        let hasCodeReviewAgent = false
-        const agentTypesUsed = new Set<string>()
-        // Token snapshots parsed from session.compaction_complete events (see events.jsonl notes).
-        const compactionSnapshots: { ts: string; pre: number; summary?: string; messages?: number }[] = []
-        let compactionModel: string | undefined
-        let eventModelFallback: string | undefined
-        // Final context occupancy from session.shutdown — the token snapshot for sessions that
-        // never compacted (context grows monotonically until compaction, so this is their peak).
-        let shutdownTokens: number | undefined
-        let shutdownTokensTs: string | undefined
-        let shutdownModel: string | undefined
-        // Startup context baseline = systemTokens + toolDefinitionsTokens (the fixed overhead
-        // present before the conversation grows). Captured from the earliest source available
-        // (first compaction_start, else shutdown). This is the panel's "initial tokens".
-        let baselineTokens: number | undefined
-
+        // Parse events.jsonl (streamed, memoised on the file's size+mtime fingerprint).
         const eventsFile = path.join(sessionDir, 'events.jsonl')
-        const eventsContent = await readTextMaybe(eventsFile)
-        if (eventsContent !== null) {
-          const allEvents: { type: string; data?: Record<string, unknown>; timestamp?: string }[] = []
-          for (const line of eventsContent.split('\n')) {
-            if (line.includes('"agent_type":"code-review"')) hasCodeReviewAgent = true
-            const agentMatch = line.match(/"agent_type"\s*:\s*"([^"]+)"/)
-            if (agentMatch) agentTypesUsed.add(agentMatch[1])
-            if (!line.includes('session.start') && !line.includes('user.message') && !line.includes('tool.execution_start') && !line.includes('tool.execution_complete') && !line.includes('session.compaction_start') && !line.includes('session.compaction_complete') && !line.includes('session.shutdown')) continue
-            try {
-              allEvents.push(JSON.parse(line))
-            } catch {
-              // skip malformed lines
-            }
+        const eventsFp = await fileFingerprint(eventsFile)
+        let parsedEvents: ParsedEvents
+        if (eventsFp === null) {
+          parsedEvents = EMPTY_PARSED_EVENTS
+          cacheEntry.eventsFp = null
+          cacheEntry.events = undefined
+        } else if (cacheEntry.events && cacheEntry.eventsFp === eventsFp) {
+          parsedEvents = cacheEntry.events
+        } else {
+          const fresh = await parseEventsFile(eventsFile)
+          if (fresh === null) {
+            // Read failed part-way — use what the previous scan had (if anything) and leave
+            // the cache untouched so the next scan retries.
+            parsedEvents = cacheEntry.events ?? EMPTY_PARSED_EVENTS
+          } else {
+            parsedEvents = fresh
+            cacheEntry.eventsFp = eventsFp
+            cacheEntry.events = fresh
           }
-
-          // Collect model info from tool.execution_complete events
-          const toolModels: { timestamp: string; model: string }[] = []
-          let pendingCompactionTs: string | null = null
-          for (const event of allEvents) {
-            if (event.type === 'session.start' && event.data?.copilotVersion) {
-              copilotVersion = event.data.copilotVersion as string
-            }
-            if (event.type === 'user.message') {
-              turnCount++
-              const msg = (event.data?.content || event.data?.message) as string | undefined
-              if (msg) {
-                userMessages.push({ content: msg, timestamp: event.timestamp })
-                // Skip system-injected skill-context blocks and empty messages when
-                // deriving the title fallback — they are not genuine user prompts.
-                if (msg.trim() && !msg.trimStart().startsWith('<skill-context')) {
-                  lastUserMessage = msg
-                }
-              }
-            }
-            if (event.type === 'tool.execution_start' && event.data?.toolName) {
-              toolsUsed.add(event.data.toolName as string)
-            }
-            if (event.type === 'tool.execution_complete' && event.data?.model) {
-              toolModels.push({ timestamp: event.timestamp || '', model: event.data.model as string })
-            }
-            if (event.type === 'session.compaction_start') {
-              pendingCompactionTs = event.timestamp || null
-              const dm = event.data?.model
-              if (typeof dm === 'string' && dm) compactionModel = dm
-              if (baselineTokens === undefined) {
-                const sys = event.data?.systemTokens
-                const tools = event.data?.toolDefinitionsTokens
-                if (typeof sys === 'number' && typeof tools === 'number') baselineTokens = sys + tools
-              }
-            }
-            if (event.type === 'session.compaction_complete') {
-              const d = event.data ?? {}
-              if (typeof d.model === 'string' && d.model) compactionModel = d.model
-              const pre = typeof d.preCompactionTokens === 'number' ? d.preCompactionTokens : 0
-              if (pre > 0) {
-                compactionSnapshots.push({
-                  ts: pendingCompactionTs || event.timestamp || '',
-                  pre,
-                  summary: extractOverview(typeof d.summaryContent === 'string' ? d.summaryContent : undefined),
-                  messages: typeof d.preCompactionMessagesLength === 'number' ? d.preCompactionMessagesLength : undefined,
-                })
-              }
-              pendingCompactionTs = null
-            }
-            if (event.type === 'session.shutdown') {
-              const d = event.data ?? {}
-              if (typeof d.currentTokens === 'number' && d.currentTokens > 0) {
-                shutdownTokens = d.currentTokens
-                shutdownTokensTs = event.timestamp
-              }
-              if (baselineTokens === undefined) {
-                const sys = d.systemTokens
-                const tools = d.toolDefinitionsTokens
-                if (typeof sys === 'number' && typeof tools === 'number') baselineTokens = sys + tools
-              }
-              const mm = d.modelMetrics
-              if (mm && typeof mm === 'object') {
-                const k = Object.keys(mm as Record<string, unknown>)[0]
-                if (k) shutdownModel = k
-              }
-            }
-          }
-
-          // Assign model to each user message from the first tool_complete after it
-          for (const um of userMessages) {
-            const found = toolModels.find(tc => tc.timestamp > (um.timestamp || ''))
-            if (found) um.model = found.model
-          }
-          eventModelFallback = toolModels[toolModels.length - 1]?.model
         }
 
-        // Rewind snapshots + files modified — read and parse the index once.
+        const {
+          turnCount,
+          toolsUsed,
+          copilotVersion,
+          lastUserMessage,
+          userMessages,
+          hasCodeReviewAgent,
+          agentTypes: agentTypesUsed,
+          compactionModel,
+          eventModelFallback,
+          shutdownTokens,
+          shutdownTokensTs,
+          shutdownModel,
+          baselineTokens,
+        } = parsedEvents
+        // Copied because the token derivation below sorts it in place; the cached parse
+        // result must not be mutated.
+        const compactionSnapshots = [...parsedEvents.compactionSnapshots]
+
+
+        // Rewind snapshots + files modified — parsed once and memoised on the index's
+        // size+mtime fingerprint, so unchanged sessions skip the read and JSON.parse.
         const rewindFile = path.join(sessionDir, 'rewind-snapshots', 'index.json')
-        const rewindSnapshots: RewindSnapshot[] = []
-        const filesModified: string[] = []
-        const rewindRaw = await readTextMaybe(rewindFile)
-        if (rewindRaw !== null) {
-          try {
-            const rewindData = JSON.parse(rewindRaw)
-            if (Array.isArray(rewindData.snapshots)) {
-              for (const s of rewindData.snapshots) {
-                rewindSnapshots.push({
-                  snapshotId: s.snapshotId ?? '',
-                  userMessage: s.userMessage ?? '',
-                  timestamp: s.timestamp ?? '',
-                  gitBranch: s.gitBranch,
-                  fileCount: s.fileCount ?? 0,
-                })
-              }
-            }
-            if (rewindData.filePathMap && typeof rewindData.filePathMap === 'object') {
-              filesModified.push(...Object.values<string>(rewindData.filePathMap))
-            }
-          } catch {
-            // ignore malformed index
-          }
+        const rewindFp = await fileFingerprint(rewindFile)
+        let parsedRewind: ParsedRewind
+        if (rewindFp === null) {
+          parsedRewind = { rewindSnapshots: [], filesModified: [] }
+          cacheEntry.rewindFp = null
+          cacheEntry.rewind = undefined
+        } else if (cacheEntry.rewind && cacheEntry.rewindFp === rewindFp) {
+          parsedRewind = cacheEntry.rewind
+        } else {
+          const rewindRaw = await readTextMaybe(rewindFile)
+          parsedRewind = rewindRaw === null
+            ? { rewindSnapshots: [], filesModified: [] }
+            : parseRewindIndex(rewindRaw)
+          cacheEntry.rewindFp = rewindFp
+          cacheEntry.rewind = parsedRewind
         }
+        const { rewindSnapshots, filesModified } = parsedRewind
 
         const createdAt: string = new Date(workspace.created_at || workspace.createdAt || Date.now()).toISOString()
         let updatedAt: string = new Date(workspace.updated_at || workspace.updatedAt || createdAt).toISOString()
 
-        // Use events.jsonl mtime if newer — workspace.yaml updated_at can be stale
-        const evtsMtime = await statMtimeMaybe(eventsFile)
-        if (evtsMtime && evtsMtime.getTime() > new Date(updatedAt).getTime()) {
-          updatedAt = evtsMtime.toISOString()
+        // Use events.jsonl mtime if newer — workspace.yaml updated_at can be stale.
+        // Reuses the mtime already captured in the fingerprint rather than re-stat'ing.
+        const evtsMtimeMs = eventsFp === null ? null : Number(eventsFp.split(':')[1])
+        if (evtsMtimeMs !== null && Number.isFinite(evtsMtimeMs) && evtsMtimeMs > new Date(updatedAt).getTime()) {
+          updatedAt = new Date(evtsMtimeMs).toISOString()
         }
 
         // Token usage resolution tiers:
@@ -890,9 +1111,8 @@ async function loadAllSessions(): Promise<SessionData[]> {
       } catch {
         return null
       }
-    })())
+    })
 
-    const results = await Promise.all(sessionPromises)
     const sessions = results.filter((s): s is SessionData => s !== null)
 
     // Apply directory-based auto-tag rules (derived, non-destructive).
@@ -932,7 +1152,12 @@ async function loadAllSessions(): Promise<SessionData[]> {
       })
     }
 
-    sessionsCache = { data: sessions, timestamp: Date.now() }
+    // Only cache if nothing was mutated while this scan was running — otherwise we would
+    // re-publish a pre-mutation snapshot with a fresh timestamp and hide the change for a
+    // full cache TTL.
+    if (generation === sessionsGeneration) {
+      sessionsCache = { data: sessions, timestamp: Date.now() }
+    }
     return sessions
   } catch {
     return []
@@ -2393,7 +2618,7 @@ ipcMain.handle('mcp:get-servers', async (): Promise<McpServerData[]> => {
 
       // Only scan the most recent log for remote servers and connection times
       if (logFiles[0]) {
-        const logContent = fs.readFileSync(path.join(logsDir, logFiles[0]), 'utf-8')
+        const logContent = await fs.promises.readFile(path.join(logsDir, logFiles[0]), 'utf-8')
 
         const remoteRe = /Starting remote MCP client for (\S+) with url: (\S+)/g
         let m: RegExpExecArray | null
@@ -2429,11 +2654,15 @@ ipcMain.handle('mcp:get-servers', async (): Promise<McpServerData[]> => {
       const remoteServers = servers.filter(s => s.type === 'remote' && s.tools.length === 0)
       if (remoteServers.length > 0) {
         const allToolNames = new Set<string>()
+        // Compiled once, not once per log file per server.
+        const toolRes = remoteServers.map((rs) => new RegExp(
+          `${rs.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}-[a-zA-Z_]+`,
+          'g',
+        ))
         for (const logFile of logFiles.slice(0, 10)) {
-          const logContent = fs.readFileSync(path.join(logsDir, logFile), 'utf-8')
-          for (const rs of remoteServers) {
-            const escaped = rs.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-            const re = new RegExp(escaped + '-[a-zA-Z_]+', 'g')
+          const logContent = await fs.promises.readFile(path.join(logsDir, logFile), 'utf-8')
+          for (const re of toolRes) {
+            re.lastIndex = 0
             let tm: RegExpExecArray | null
             while ((tm = re.exec(logContent)) !== null) {
               allToolNames.add(tm[0])

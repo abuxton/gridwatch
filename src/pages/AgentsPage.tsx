@@ -163,6 +163,21 @@ function AgentsPage({ sessions, refreshKey, focusAgent, onFocusHandled }: Agents
     return [...builtIn, ...custom]
   }, [sessions, customAgents])
 
+  // Precomputed here rather than in the render loop, where it allocated and parsed two Date
+  // objects per session per agent card on every render. ISO timestamps compare correctly as
+  // strings, so no Date parsing is needed at all.
+  const lastUsedByAgent = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const agent of agentTypes) {
+      let latest = ''
+      for (const s of agent.sessions) {
+        if ((s.updatedAt ?? '') > latest) latest = s.updatedAt ?? ''
+      }
+      if (latest) map.set(agent.id, latest)
+    }
+    return map
+  }, [agentTypes])
+
   // Keep selection in sync when sessions/agents update
   const syncedSelected = useMemo(() => {
     if (!selected) return null
@@ -251,13 +266,9 @@ function AgentsPage({ sessions, refreshKey, focusAgent, onFocusHandled }: Agents
               {agent.kind === 'built-in' ? (
                 <>
                   <span className={styles.sessionCount}>{agent.sessions.length} sessions</span>
-                  {agent.sessions.length > 0 && (
+                  {lastUsedByAgent.has(agent.id) && (
                     <span className={styles.lastUsed}>
-                      {relativeTime(
-                        agent.sessions.reduce((a: SessionSummary, b: SessionSummary) =>
-                          new Date(b.updatedAt) > new Date(a.updatedAt) ? b : a
-                        ).updatedAt
-                      )}
+                      {relativeTime(lastUsedByAgent.get(agent.id)!)}
                     </span>
                   )}
                 </>

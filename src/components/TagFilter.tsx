@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useMemo, memo } from 'react'
 import type { SessionSummary } from '../types/session'
 import styles from './TagFilter.module.css'
 
@@ -8,12 +8,14 @@ interface Props {
   onChange: (tags: Set<string>) => void
 }
 
-export default function TagFilter({ sessions, selectedTags, onChange }: Props) {
+function TagFilter({ sessions, selectedTags, onChange }: Props) {
   const [open, setOpen] = useState(false)
 
-  const allTags = Array.from(
-    new Set(sessions.flatMap(s => s.tags ?? []))
-  ).sort()
+  // Memoised: this walks every session, and the parent can re-render frequently.
+  const allTags = useMemo(
+    () => Array.from(new Set(sessions.flatMap(s => s.tags ?? []))).sort(),
+    [sessions],
+  )
 
   if (allTags.length === 0) return null
 
@@ -55,6 +57,8 @@ export default function TagFilter({ sessions, selectedTags, onChange }: Props) {
     </div>
   )
 }
+
+export default memo(TagFilter)
 
 export function filterByTags(sessions: SessionSummary[], selectedTags: Set<string>): SessionSummary[] {
   if (selectedTags.size === 0) return sessions

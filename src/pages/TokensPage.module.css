@@ -107,6 +107,11 @@
   border-bottom: 1px solid var(--tron-border);
 }
 
+/* Zebra striping in CSS rather than a per-row inline style object. */
+.tableRow:nth-child(even) {
+  background: color-mix(in srgb, var(--tron-cyan) 2%, transparent);
+}
+
 .tableRow:hover {
   background: var(--tron-grid-line) !important;
 }

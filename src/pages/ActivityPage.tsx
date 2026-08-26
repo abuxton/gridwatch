@@ -1,4 +1,4 @@
-import { useState, useMemo, memo } from 'react'
+import { useState, useMemo, useCallback, memo } from 'react'
 import {
   BarChart,
   Bar,
@@ -56,7 +56,12 @@ function getCellShadow(count: number): string | undefined {
   return undefined
 }
 
-function buildHeatmapCells(): Date[] {
+interface HeatmapCell {
+  date: Date
+  dateStr: string
+}
+
+function buildHeatmapCells(): HeatmapCell[] {
   const today = new Date()
   today.setHours(0, 0, 0, 0)
 
@@ -70,10 +75,13 @@ function buildHeatmapCells(): Date[] {
   const start = new Date(currentMonday)
   start.setDate(start.getDate() - 51 * 7)
 
-  const cells: Date[] = []
+  const cells: HeatmapCell[] = []
   const cur = new Date(start)
   while (cells.length < 52 * 7) {
-    cells.push(new Date(cur))
+    const date = new Date(cur)
+    // Precomputed once instead of on every render — this used to run 364 times per
+    // re-render, including on every heatmap hover.
+    cells.push({ date, dateStr: date.toISOString().slice(0, 10) })
     cur.setDate(cur.getDate() + 1)
   }
   return cells
@@ -85,8 +93,108 @@ interface HeatmapTooltipState {
   y: number
 }
 
-function ActivityPage({ sessions }: Props) {
+// The heatmap owns its own hover state. Previously the tooltip lived on the page, so sweeping
+// the pointer across the 364 cells re-rendered the entire page — including both Recharts
+// trees — twice per cell.
+const HeatmapCellView = memo(function HeatmapCellView({
+  dateStr,
+  count,
+  onHover,
+  onLeave,
+}: {
+  dateStr: string
+  count: number
+  onHover: (dateStr: string, count: number, el: HTMLElement) => void
+  onLeave: () => void
+}) {
+  return (
+    <div
+      className={styles.cell}
+      style={{
+        background: getCellColor(count),
+        boxShadow: getCellShadow(count),
+      }}
+      onMouseEnter={(e) => onHover(dateStr, count, e.currentTarget as HTMLElement)}
+      onMouseLeave={onLeave}
+    />
+  )
+})
+
+const ActivityHeatmap = memo(function ActivityHeatmap({
+  cells,
+  monthLabels,
+  sessionCountByDay,
+}: {
+  cells: HeatmapCell[]
+  monthLabels: { month: string; col: number }[]
+  sessionCountByDay: Map<string, number>
+}) {
   const [tooltip, setTooltip] = useState<HeatmapTooltipState | null>(null)
+
+  const handleHover = useCallback((dateStr: string, count: number, el: HTMLElement) => {
+    const rect = el.getBoundingClientRect()
+    setTooltip({
+      text: `${count} session${count !== 1 ? 's' : ''} — ${dateStr}`,
+      x: rect.left + rect.width / 2,
+      y: rect.top - 4,
+    })
+  }, [])
+  const handleLeave = useCallback(() => setTooltip(null), [])
+
+  return (
+    <div className={styles.panel}>
+      <div className={styles.sectionTitle}>ACTIVITY HEATMAP</div>
+      <div className={styles.heatmapScroll}>
+        <div className={styles.heatmapOuter}>
+          {/* Month labels */}
+          <div className={styles.monthLabelsRow}>
+            {monthLabels.map(({ month, col }) => (
+              <div
+                key={col}
+                className={styles.monthLabel}
+                style={{ gridColumn: col + 1 }}
+              >
+                {month}
+              </div>
+            ))}
+          </div>
+
+          {/* Day labels + grid */}
+          <div className={styles.heatmapBody}>
+            <div className={styles.dayLabels}>
+              {DAY_LABELS.map((label, i) => (
+                <div key={i}>{label}</div>
+              ))}
+            </div>
+            <div className={styles.heatmapGrid}>
+              {cells.map((cell, i) => (
+                <HeatmapCellView
+                  key={i}
+                  dateStr={cell.dateStr}
+                  count={sessionCountByDay.get(cell.dateStr) || 0}
+                  onHover={handleHover}
+                  onLeave={handleLeave}
+                />
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Heatmap tooltip (portal-style, fixed position) */}
+      {tooltip && (
+        <div
+          className={styles.tooltip}
+          style={{ left: tooltip.x, top: tooltip.y }}
+        >
+          {tooltip.text}
+        </div>
+      )}
+    </div>
+  )
+})
+
+function ActivityPage({ sessions }: Props) {
   const [selectedTags, setSelectedTags] = useState<Set<string>>(new Set())
   const colors = useThemeColors()
 
@@ -126,15 +234,21 @@ function ActivityPage({ sessions }: Props) {
   // ── Stats ─────────────────────────────────────────────────
   const totalSessions = filtered.length
   const activeDays = sessionCountByDay.size
-  const [favRepo = '—'] = [...repoMap.entries()].sort(([, a], [, b]) => b - a).map(([k]) => k)
-  const [favTool = '—'] = [...toolMap.entries()].sort(([, a], [, b]) => b - a).map(([k]) => k)
+  const favRepo = useMemo(
+    () => [...repoMap.entries()].sort(([, a], [, b]) => b - a)[0]?.[0] ?? '—',
+    [repoMap],
+  )
+  const favTool = useMemo(
+    () => [...toolMap.entries()].sort(([, a], [, b]) => b - a)[0]?.[0] ?? '—',
+    [toolMap],
+  )
 
   // ── Heatmap ───────────────────────────────────────────────
   const cells = useMemo(() => buildHeatmapCells(), [])
 
   const monthLabels = useMemo(() => {
     const labels: { month: string; col: number }[] = []
-    cells.forEach((date, i) => {
+    cells.forEach(({ date }, i) => {
       if (date.getDate() === 1) {
         const col = Math.floor(i / 7)
         const month = date.toLocaleString('en', { month: 'short' }).toUpperCase()
@@ -191,60 +305,7 @@ function ActivityPage({ sessions }: Props) {
         </div>
       </div>
 
-      {/* ── Activity Heatmap ──────────────────── */}
-      <div className={styles.panel}>
-        <div className={styles.sectionTitle}>ACTIVITY HEATMAP</div>
-        <div className={styles.heatmapScroll}>
-          <div className={styles.heatmapOuter}>
-            {/* Month labels */}
-            <div className={styles.monthLabelsRow}>
-              {monthLabels.map(({ month, col }) => (
-                <div
-                  key={col}
-                  className={styles.monthLabel}
-                  style={{ gridColumn: col + 1 }}
-                >
-                  {month}
-                </div>
-              ))}
-            </div>
-
-            {/* Day labels + grid */}
-            <div className={styles.heatmapBody}>
-              <div className={styles.dayLabels}>
-                {DAY_LABELS.map((label, i) => (
-                  <div key={i}>{label}</div>
-                ))}
-              </div>
-              <div className={styles.heatmapGrid}>
-                {cells.map((date, i) => {
-                  const dateStr = date.toISOString().slice(0, 10)
-                  const count = sessionCountByDay.get(dateStr) || 0
-                  return (
-                    <div
-                      key={i}
-                      className={styles.cell}
-                      style={{
-                        background: getCellColor(count),
-                        boxShadow: getCellShadow(count),
-                      }}
-                      onMouseEnter={(e) => {
-                        const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
-                        setTooltip({
-                          text: `${count} session${count !== 1 ? 's' : ''} — ${dateStr}`,
-                          x: rect.left + rect.width / 2,
-                          y: rect.top - 4,
-                        })
-                      }}
-                      onMouseLeave={() => setTooltip(null)}
-                    />
-                  )
-                })}
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
+      <ActivityHeatmap cells={cells} monthLabels={monthLabels} sessionCountByDay={sessionCountByDay} />
 
       {/* ── Top Repositories ──────────────────── */}
       <div className={styles.panel}>
@@ -311,16 +372,6 @@ function ActivityPage({ sessions }: Props) {
           </BarChart>
         </ResponsiveContainer>
       </div>
-
-      {/* Heatmap tooltip (portal-style, fixed position) */}
-      {tooltip && (
-        <div
-          className={styles.tooltip}
-          style={{ left: tooltip.x, top: tooltip.y }}
-        >
-          {tooltip.text}
-        </div>
-      )}
     </div>
   )
 }

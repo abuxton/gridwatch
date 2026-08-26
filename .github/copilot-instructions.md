@@ -336,6 +336,31 @@ logTokens.forEach(e => { if (e.tokens > (lineMap.get(e.date) || 0)) lineMap.set(
 ### events.jsonl user message field
 The field is `event.data.content`, **not** `event.data.message`.
 
+### NEVER read events.jsonl into memory
+`events.jsonl` files are huge — over 1 GB across a mature `session-state/` tree, with individual
+sessions exceeding 80 MB. Reading them with `fs.readFile`/`readFileSync` (and especially then
+calling `.split('\n')`) across hundreds of sessions exhausted the V8 heap and crashed the main
+process with a fatal `EXC_BREAKPOINT`. Always stream them with `forEachLine()` and fold each
+event as it arrives — never accumulate parsed events into an array.
+
+The session scan is additionally protected by three mechanisms in `main.ts`, all of which must
+be preserved:
+
+| Mechanism | Purpose |
+|---|---|
+| `mapWithConcurrency(entries, SESSION_SCAN_CONCURRENCY, …)` | Bounds in-flight file I/O; unbounded `Promise.all` over every session stacked hundreds of concurrent reads |
+| `sessionParseCache` (size+mtime fingerprint per file) | Skips re-parsing unchanged sessions; a warm rescan is ~175 ms vs ~8 s cold |
+| `sessionsInFlight` in `loadAllSessions()` | Coalesces concurrent scans — several IPC handlers funnel into it, and overlapping scans each held their own copy of the parsed tree |
+
+Cached parse results (`ParsedEvents` / `ParsedRewind`) are shared across scans, so treat them as
+immutable — copy before sorting or mutating (see the `compactionSnapshots` spread).
+
+### Renderer refresh must preserve array identity
+`App.tsx` polls `getSessionSummaries()` every 30 s. Always compare with `summariesEqual()` and
+keep the previous array when nothing changed — installing a fresh array invalidates every
+`useMemo([sessions])` on every page and causes a full recompute-and-re-render pulse. Polling is
+also skipped while `document.hidden`, and resumes on `visibilitychange`.
+
 ### Token data source (changed in Copilot CLI ~1.0.70)
 Copilot **stopped emitting** the `CompactionProcessor: Utilization X% (used/total tokens)` log lines. The **primary token source is now each session's `events.jsonl`**. Per-turn context occupancy is **no longer logged** (only `assistant.message.data.outputTokens`, the response size). Context-occupancy snapshots exist only at these events:
 - `session.compaction_complete.data.preCompactionTokens` — context occupancy just before each compaction (present uniformly back to Feb 2026; never pruned). Each is a local peak (~80% threshold).
