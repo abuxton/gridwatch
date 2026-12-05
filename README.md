@@ -38,6 +38,7 @@ GridWatch reads the local session data written by [GitHub Copilot CLI](https://g
 ## ✨ Features
 
 - 📋 **Sessions overview** — browse all Copilot CLI sessions with live status, token utilisation, and last prompt
+- 🤖 **Claude Code sessions (read-only)** — Claude Code transcripts from `~/.claude/projects/` are listed alongside Copilot sessions with per-request token history, compactions, prompts, tools and agents; filter by source with COPILOT / CLAUDE
 - 🔍 **Search & filtering** — full-text search, multi-select tag filtering, and session type filter (All / Research / Review / Coding)
 - 🔬 **Session type detection** — automatically identifies research sessions (RESEARCH badge) and code review sessions (REVIEW badge, purple) by detecting Copilot's `code-review` agent usage
 - 📄 **Pagination** — sessions list paged at 20 per page for fast loading
@@ -240,6 +241,17 @@ GridWatch reads exclusively from local files — no network requests are made ex
 | LSP server config        | `~/.copilot/lsp-config.json`                                                                    |
 | Custom agent profiles    | `~/.copilot/agents/<name>.agent.md` (read-only — agent profiles with YAML frontmatter)          |
 | Trusted directories      | `~/.copilot/config.json` → `trustedFolders` array                                               |
+
+**Claude Code sessions (optional, read-only):**
+
+If Claude Code is installed, its sessions appear alongside Copilot sessions with a CLAUDE badge and can be filtered with the COPILOT / CLAUDE source filter. GridWatch never writes to these files; tags, notes, pinning, rename, archive and delete are Copilot-only for now.
+
+| Data                                   | Source                                                                                                             |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| Session transcript                     | `~/.claude/projects/<encoded-cwd>/<uuid>.jsonl` (or `$CLAUDE_CONFIG_DIR/projects/…`)                               |
+| Title, prompts, tools, agents, files   | `ai-title` / `custom-title`, `user`, and `assistant` `tool_use` entries in the transcript                          |
+| Token usage                            | `usage` on each assistant message (`input + cache_read + cache_creation` tokens = context occupancy per request)   |
+| Compactions                            | `system` entries with `subtype: compact_boundary` (`compactMetadata.preTokens`) and the following compact summary  |
 
 **GridWatch-specific files (created and managed by GridWatch):**
 

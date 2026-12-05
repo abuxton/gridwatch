@@ -40,9 +40,13 @@ export interface ContextCost {
   totalTokens: number;
 }
 
+/** Which CLI produced the session. Claude Code sessions are read-only in GridWatch. */
+export type SessionSource = 'copilot' | 'claude';
+
 /** Lightweight session info for list views and cards — no expensive nested arrays. */
 export interface SessionSummary {
   id: string;
+  source: SessionSource;
   cwd: string;
   gitRoot?: string;
   repository?: string;
@@ -54,6 +58,7 @@ export interface SessionSummary {
   turnCount: number;
   toolsUsed: string[];
   copilotVersion?: string;
+  claudeVersion?: string;
   lastUserMessage?: string;
   tags: string[];
   autoTags: string[];

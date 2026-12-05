@@ -64,6 +64,7 @@ function basename(p: string): string {
 }
 
 const TYPE_FILTERS = ['all', 'research', 'review', 'coding'] as const
+const SOURCE_FILTERS = ['all', 'copilot', 'claude'] as const
 
 function SessionsPage({ sessions, onSessionRenamed }: Props) {
   const [selectedSession, setSelectedSession] = useState<SessionSummary | null>(null)
@@ -74,6 +75,7 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
   const [selectedTags, setSelectedTags] = useState<Set<string>>(new Set())
   const [showTagFilter, setShowTagFilter] = useState(false)
   const [typeFilter, setTypeFilter] = useState<'all' | 'research' | 'review' | 'coding'>('all')
+  const [sourceFilter, setSourceFilter] = useState<(typeof SOURCE_FILTERS)[number]>('all')
   const [page, setPage] = useState(0)
   const [isRenaming, setIsRenaming] = useState(false)
   const [renameValue, setRenameValue] = useState('')
@@ -109,7 +111,7 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
     setPromptLimit(PROMPT_PAGE_SIZE)
     setSessionDetail(null)
     if (selectedSession) {
-      window.gridwatchAPI.listTransfers(selectedSession.id).then(setTransfers)
+      if (selectedSession.source === 'copilot') window.gridwatchAPI.listTransfers(selectedSession.id).then(setTransfers)
       // Lazy-load expensive detail fields
       setDetailLoading(true)
       window.gridwatchAPI.getSessionDetail(selectedSession.id)
@@ -158,6 +160,7 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
   }, [sessions, pinOverrides])
 
   const startRename = () => {
+    if (selectedSession?.source === 'claude') return // read-only
     setRenameValue(selectedSession?.summary || '')
     setIsRenaming(true)
   }
@@ -280,6 +283,8 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
     const matched = effectiveSessions.filter((s) => {
     // Pinned sessions always stay visible, regardless of any active filter.
     if (s.pinned) return true
+    // Source filter
+    if (sourceFilter !== 'all' && s.source !== sourceFilter) return false
     // Type filter
     if (typeFilter === 'research' && !s.isResearch) return false
     if (typeFilter === 'review' && !s.isReview) return false
@@ -304,13 +309,13 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
     })
     // Pinned sessions float to the top; original updatedAt order is otherwise preserved.
     return matched.sort((a, b) => Number(b.pinned) - Number(a.pinned))
-  }, [effectiveSessions, selectedTags, debouncedSearch, typeFilter])
+  }, [effectiveSessions, selectedTags, debouncedSearch, typeFilter, sourceFilter])
 
   const totalPages = Math.ceil(filtered.length / PAGE_SIZE)
   const paginated = useMemo(() => filtered.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE), [filtered, page])
 
   // Reset to first page when search or filter changes
-  useEffect(() => { setPage(0) }, [debouncedSearch, selectedTags, typeFilter])
+  useEffect(() => { setPage(0) }, [debouncedSearch, selectedTags, typeFilter, sourceFilter])
 
   const totalCount = sessions.length
   const todayCount = useMemo(() => sessions.filter((s) => isToday(s.createdAt)).length, [sessions])
@@ -320,6 +325,10 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
   const selectedPinned = selectedSession
     ? (selectedSession.id in pinOverrides ? pinOverrides[selectedSession.id] : selectedSession.pinned)
     : false
+  const isReadOnly = selectedSession?.source === 'claude'
+  const resumeCmd = selectedSession
+    ? (isReadOnly ? `claude --resume ${selectedSession.id}` : `copilot --resume=${selectedSession.id}`)
+    : ''
 
   const statusBadgeClass = (status: 'active' | 'today' | 'older') => {
     if (status === 'active') return styles.badgeActive
@@ -383,6 +392,17 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
               </button>
             ))}
           </div>
+          <div className={styles.typeFilter} aria-label="Filter by CLI">
+            {SOURCE_FILTERS.map((t) => (
+              <button
+                key={t}
+                className={`${styles.typeFilterBtn} ${sourceFilter === t ? styles.typeFilterBtnActive : ''}`}
+                onClick={() => setSourceFilter(t)}
+              >
+                {t.toUpperCase()}
+              </button>
+            ))}
+          </div>
         </div>
         {showTagFilter && allTags.length > 0 && (
           <div className={styles.tagFilterPanel}>
@@ -434,13 +454,15 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
                   <div className={styles.cardSummary}>
                     {session.summary || session.lastUserMessage || 'UNTITLED SESSION'}
                   </div>
-                  <button
-                    className={`${styles.pinBtn} ${session.pinned ? styles.pinBtnActive : ''}`}
-                    onClick={(e) => togglePin(session, e)}
-                    title={session.pinned ? 'Unpin session' : 'Pin session to top'}
-                    aria-label={session.pinned ? 'Unpin session' : 'Pin session to top'}
-                    aria-pressed={session.pinned}
-                  >{session.pinned ? '★' : '☆'}</button>
+                  {session.source === 'copilot' && (
+                    <button
+                      className={`${styles.pinBtn} ${session.pinned ? styles.pinBtnActive : ''}`}
+                      onClick={(e) => togglePin(session, e)}
+                      title={session.pinned ? 'Unpin session' : 'Pin session to top'}
+                      aria-label={session.pinned ? 'Unpin session' : 'Pin session to top'}
+                      aria-pressed={session.pinned}
+                    >{session.pinned ? '★' : '☆'}</button>
+                  )}
                   <span className={`${styles.badge} ${statusBadgeClass(status)}`}>
                     {statusLabel(status)}
                   </span>
@@ -457,6 +479,9 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
                     <span className={styles.cardUtil}>
                       {session.peakUtilisation.toFixed(1)}% ctx
                     </span>
+                  )}
+                  {session.source === 'claude' && (
+                    <span className={styles.claudeBadge}>CLAUDE</span>
                   )}
                   {session.isResearch && (
                     <span className={styles.researchBadge}>RESEARCH</span>
@@ -523,12 +548,15 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
                 <div
                   className={styles.detailSummary}
                   onDoubleClick={startRename}
-                  title="Double-click to rename"
+                  title={isReadOnly ? 'Claude Code sessions are read-only' : 'Double-click to rename'}
                 >
                   <span className={styles.detailSummaryText}>
                     {selectedSession.summary || 'SESSION DETAIL'}
                   </span>
-                  <span className={styles.editHint} aria-hidden="true">✎</span>
+                  {!isReadOnly && <span className={styles.editHint} aria-hidden="true">✎</span>}
+                  {isReadOnly && (
+                    <span className={styles.claudeBadgeDetail} title="Claude Code session — read-only in GridWatch">CLAUDE · READ-ONLY</span>
+                  )}
                   {selectedSession.isResearch && (
                     <span className={styles.researchBadgeDetail}>RESEARCH</span>
                   )}
@@ -537,6 +565,14 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
                   )}
                 </div>
                 <div className={styles.detailActions}>
+                  {isReadOnly ? (
+                    <button
+                      className={styles.openFolderBtn}
+                      onClick={() => void window.gridwatchAPI.openItemFolder('claude-session', selectedSession.id).catch(() => {})}
+                      title="Reveal session transcript"
+                      aria-label="Reveal session transcript"
+                    >⊞</button>
+                  ) : (<>
                   <button
                     className={`${styles.pinBtn} ${selectedPinned ? styles.pinBtnActive : ''}`}
                     onClick={() => void togglePin(selectedSession)}
@@ -552,6 +588,7 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
                   >⊞</button>
                   <button className={styles.archiveBtn} onClick={() => { setConfirm('archive'); setActionError(null) }} title="Archive session">⊟</button>
                   <button className={styles.deleteBtn} onClick={() => { setConfirm('delete'); setActionError(null) }} title="Delete session">⊗</button>
+                  </>)}
                   <button className={styles.closeBtn} onClick={() => setSelectedSession(null)}>×</button>
                 </div>
               </>
@@ -598,12 +635,12 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
               <button
                 className={styles.copyBtn}
                 onClick={() => {
-                  navigator.clipboard.writeText(`copilot --resume=${selectedSession.id}`)
+                  navigator.clipboard.writeText(resumeCmd)
                   setCopiedResume(true)
                   setTimeout(() => setCopiedResume(false), 1500)
                 }}
               >
-                {copiedResume ? '✓ Copied' : `copilot --resume=${selectedSession.id}`}
+                {copiedResume ? '✓ Copied' : resumeCmd}
               </button>
             </span>
 
@@ -638,8 +675,22 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
                 <span className={styles.metaVal}>{selectedSession.copilotVersion}</span>
               </>
             )}
+            {selectedSession.claudeVersion && (
+              <>
+                <span className={styles.metaKey}>CLAUDE CODE</span>
+                <span className={styles.metaVal}>{selectedSession.claudeVersion}</span>
+              </>
+            )}
           </div>
 
+          {/* Tags + notes are stored beside Copilot sessions; Claude sessions are read-only. */}
+          {isReadOnly ? (
+            <div className={styles.section}>
+              <div className={styles.tokenNote}>
+                Claude Code sessions are read-only in GridWatch — tags, notes, pinning, rename, archive and delete are not available yet.
+              </div>
+            </div>
+          ) : (<>
           {/* Tags */}
           <div className={styles.section}>
             <div className={styles.sectionTitle}>TAGS</div>
@@ -686,6 +737,7 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
               spellCheck={false}
             />
           </div>
+          </>)}
 
           {/* Tools */}
           {selectedSession.toolsUsed.length > 0 && (
@@ -976,18 +1028,22 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
                 FILES MODIFIED ({sessionDetail!.filesModified.length})
                 <span
                   className={styles.infoTip}
-                  data-tip="Source files created or edited by Copilot during this session, tracked via rewind snapshots."
+                  data-tip={isReadOnly
+                    ? 'Files written by Edit/Write tool calls in this Claude Code session.'
+                    : 'Source files created or edited by Copilot during this session, tracked via rewind snapshots.'}
                 > ⓘ</span>
               </div>
               {visibleFiles.map((f, i) => (
                 <div key={i} className={styles.fileItem}>
                   <span className={styles.fileName}>{basename(f)}</span>
                   <span className={styles.filePath}> {f}</span>
-                  <button
-                    className={styles.openFileBtn}
-                    onClick={() => window.gridwatchAPI.showInFolder(f)}
-                    title="Show in folder"
-                  >⊞</button>
+                  {!isReadOnly && (
+                    <button
+                      className={styles.openFileBtn}
+                      onClick={() => window.gridwatchAPI.showInFolder(f)}
+                      title="Show in folder"
+                    >⊞</button>
+                  )}
                 </div>
               ))}
               {sessionDetail!.filesModified.length > 20 && (
