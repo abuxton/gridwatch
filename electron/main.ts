@@ -15,6 +15,7 @@ import type { LspServerData } from '../src/types/lsp'
 import type { AllowedDirectory } from '../src/types/dirs'
 import type { AutoTagRule } from '../src/types/autotag'
 import type { OrchestrationConfig, OrchestrationStatus } from '../src/types/skill'
+import { claudeProjectsDir, listClaudeTranscripts, parseClaudeTranscript, type ParsedClaudeSession } from './claude-sessions'
 import {
   buildManagedBlock,
   computeOrchestrationStatus,
@@ -801,7 +802,8 @@ async function scanAllSessions(generation: number): Promise<SessionData[]> {
         .filter((e) => e.isDirectory())
         .map((e) => e.name)
     } catch {
-      return []
+      // No Copilot sessions — still scan Claude Code sessions below.
+      entries = []
     }
 
     // Build the session-id -> token-usage index once from the process logs.
@@ -1067,6 +1069,7 @@ async function scanAllSessions(generation: number): Promise<SessionData[]> {
 
         return {
           id: workspace.id || entry,
+          source: 'copilot',
           cwd: workspace.cwd || '',
           gitRoot: workspace.git_root || undefined,
           repository: workspace.repository || undefined,
@@ -1114,6 +1117,7 @@ async function scanAllSessions(generation: number): Promise<SessionData[]> {
     })
 
     const sessions = results.filter((s): s is SessionData => s !== null)
+    sessions.push(...await scanClaudeSessions())
 
     // Apply directory-based auto-tag rules (derived, non-destructive).
     // Rules are read once per load and matched against each session's gitRoot ?? cwd.
@@ -1141,7 +1145,7 @@ async function scanAllSessions(generation: number): Promise<SessionData[]> {
     // skipped when unchanged, serialised per session, and atomic — see persistTokenStats.
     for (let i = 0; i < Math.min(TOKEN_SNAPSHOT_LIMIT, sessions.length); i++) {
       const s = sessions[i]
-      if (s.peakTokens <= 0 || s.tokenStatsCached) continue
+      if (s.source !== 'copilot' || s.peakTokens <= 0 || s.tokenStatsCached) continue
       persistTokenStats(s.id, {
         peakTokens: s.peakTokens,
         peakUtilisation: s.peakUtilisation,
@@ -1164,6 +1168,99 @@ async function scanAllSessions(generation: number): Promise<SessionData[]> {
   }
 }
 
+// ── Claude Code sessions (read-only) ──────────────────────────────────────────
+// Parsed from ~/.claude/projects/<encoded-cwd>/<id>.jsonl, memoised on each transcript's
+// size+mtime fingerprint like the Copilot events.jsonl parse. GridWatch never writes to
+// these files, and tags/notes/pins/renames/archive/delete are not offered for them.
+
+const claudeParseCache = new Map<string, { fp: string; parsed: ParsedClaudeSession }>()
+// Session id -> transcript path, used to reveal a Claude session in the file manager.
+const claudeTranscriptPaths = new Map<string, string>()
+
+function isClaudeSession(sessionId: string): boolean {
+  return claudeTranscriptPaths.has(sessionId)
+}
+
+async function scanClaudeSessions(): Promise<SessionData[]> {
+  const transcripts = await listClaudeTranscripts()
+  const live = new Set(transcripts.map((t) => t.id))
+  for (const key of claudeParseCache.keys()) if (!live.has(key)) claudeParseCache.delete(key)
+  claudeTranscriptPaths.clear()
+  for (const t of transcripts) claudeTranscriptPaths.set(t.id, t.file)
+
+  const results = await mapWithConcurrency(transcripts, SESSION_SCAN_CONCURRENCY, async ({ id, file }): Promise<SessionData | null> => {
+    try {
+      const fp = await fileFingerprint(file)
+      if (fp === null) return null
+      let parsed: ParsedClaudeSession
+      const cached = claudeParseCache.get(id)
+      if (cached && cached.fp === fp) {
+        parsed = cached.parsed
+      } else {
+        const fresh = await parseClaudeTranscript(file, id, forEachLine)
+        if (fresh === null) {
+          if (!cached) return null
+          parsed = cached.parsed
+        } else {
+          parsed = fresh
+          claudeParseCache.set(id, { fp, parsed })
+        }
+      }
+      // Transcripts holding only metadata (e.g. an aborted start) aren't worth listing.
+      if (parsed.userMessages.length === 0 && parsed.peakTokens === 0) return null
+
+      const mtimeMs = Number(fp.split(':')[1])
+      const createdAt = new Date(parsed.createdAt || mtimeMs).toISOString()
+      let updatedAt = new Date(parsed.updatedAt || createdAt).toISOString()
+      if (Number.isFinite(mtimeMs) && mtimeMs > new Date(updatedAt).getTime()) updatedAt = new Date(mtimeMs).toISOString()
+      const window = parsed.contextWindow
+      const util = (n: number): number => (window ? (n / window) * 100 : 0)
+      const lastGenuine = [...parsed.userMessages].reverse().find((m) => m.content.trim())?.content
+
+      return {
+        id,
+        source: 'claude',
+        cwd: parsed.cwd,
+        branch: parsed.branch,
+        summary: parsed.title,
+        summaryCount: 0,
+        createdAt,
+        updatedAt,
+        turnCount: parsed.userMessages.length,
+        toolsUsed: parsed.toolsUsed,
+        claudeVersion: parsed.claudeVersion,
+        lastUserMessage: parsed.lastPrompt || lastGenuine,
+        userMessages: parsed.userMessages,
+        tags: [],
+        autoTags: [],
+        notes: '',
+        pinned: false,
+        rewindSnapshots: [],
+        filesModified: parsed.filesModified,
+        peakTokens: parsed.peakTokens,
+        peakUtilisation: util(parsed.peakTokens),
+        contextWindow: window,
+        initialTokens: parsed.initialTokens,
+        initialUtilisation: parsed.initialTokens !== undefined ? util(parsed.initialTokens) : undefined,
+        tokenLogPruned: false,
+        tokenStatsCached: false,
+        // Copies: callers (e.g. checkpoint attachment) must not mutate the cached parse.
+        tokenHistory: parsed.tokenHistory,
+        compactions: parsed.compactions.map((c) => ({ ...c })),
+        isResearch: false,
+        isReview: parsed.agentTypes.some((a) => /review/i.test(a)),
+        agentTypes: parsed.agentTypes,
+        userMessageCount: parsed.userMessages.length,
+        researchReportCount: 0,
+        researchReports: [],
+      }
+    } catch {
+      return null
+    }
+  })
+  return results.filter((s): s is SessionData => s !== null)
+}
+
 ipcMain.handle('sessions:get-all', async (): Promise<SessionData[]> => loadAllSessions())
 
 // ── IPC: sessions:get-summaries ───────────────────────────────────────────────
@@ -1173,6 +1270,7 @@ ipcMain.handle('sessions:get-all', async (): Promise<SessionData[]> => loadAllSe
 function toSummary(s: SessionData): SessionSummary {
   return {
     id: s.id,
+    source: s.source,
     cwd: s.cwd,
     gitRoot: s.gitRoot,
     repository: s.repository,
@@ -1184,6 +1282,7 @@ function toSummary(s: SessionData): SessionSummary {
     turnCount: s.turnCount,
     toolsUsed: s.toolsUsed,
     copilotVersion: s.copilotVersion,
+    claudeVersion: s.claudeVersion,
     lastUserMessage: s.lastUserMessage,
     tags: s.tags,
     autoTags: s.autoTags,
@@ -1328,6 +1427,7 @@ ipcMain.handle('sessions:archive', async (_event, sessionId: string): Promise<{ 
   invalidateSessionsCache()
   try {
     if (!isValidSessionId(sessionId)) return { ok: false, error: 'Invalid session ID' }
+    if (isClaudeSession(sessionId)) return { ok: false, error: 'Claude Code sessions are read-only in GridWatch' }
     const sessionDir = path.join(os.homedir(), '.copilot', 'session-state', sessionId)
     if (!fs.existsSync(sessionDir)) return { ok: false, error: 'Session not found' }
 
@@ -1361,6 +1461,7 @@ ipcMain.handle('sessions:delete', async (_event, sessionId: string): Promise<{ o
   invalidateSessionsCache()
   try {
     if (!isValidSessionId(sessionId)) return { ok: false, error: 'Invalid session ID' }
+    if (isClaudeSession(sessionId)) return { ok: false, error: 'Claude Code sessions are read-only in GridWatch' }
     const sessionDir = path.join(os.homedir(), '.copilot', 'session-state', sessionId)
     if (!fs.existsSync(sessionDir)) return { ok: false, error: 'Session not found' }
 
@@ -1605,6 +1706,13 @@ ipcMain.handle('app:show-in-folder', async (_e, filePath: string) => {
 })
 
 ipcMain.handle('app:open-item-folder', async (_e, type: string, name: string) => {
+  if (type === 'claude-session') {
+    // Reveal the read-only transcript; only paths discovered by the last scan are allowed.
+    const transcript = claudeTranscriptPaths.get(name)
+    if (!transcript || !isPathWithin(transcript, claudeProjectsDir())) throw new Error('Unknown Claude session')
+    shell.showItemInFolder(transcript)
+    return
+  }
   const copilotBase = path.join(os.homedir(), '.copilot')
   let target: string
   switch (type) {

@@ -1296,3 +1296,25 @@
   max-height: 400px;
   overflow-y: auto;
 }
+
+/* Claude Code session (read-only) */
+.claudeBadge {
+  font-size: calc(8 * var(--font-scale, 1) * 1px);
+  letter-spacing: 1px;
+  padding: 1px 5px;
+  border: 1px solid var(--tron-yellow);
+  color: var(--tron-yellow);
+  border-radius: 2px;
+}
+
+.claudeBadgeDetail {
+  font-size: calc(9 * var(--font-scale, 1) * 1px);
+  letter-spacing: 1px;
+  padding: 2px 7px;
+  margin-left: 8px;
+  border: 1px solid var(--tron-yellow);
+  color: var(--tron-yellow);
+  border-radius: 2px;
+  vertical-align: middle;
+  white-space: nowrap;
+}

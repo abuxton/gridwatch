@@ -1,4 +1,4 @@
-import { useState, memo } from 'react'
+import { useState, useMemo, memo } from 'react'
 import type { SessionSummary, UserMessage } from '../types/session'
 import SessionPicker from '../components/SessionPicker'
 import styles from './TransferPage.module.css'
@@ -14,7 +14,9 @@ interface SessionContext {
   tags: string[]
 }
 
-function TransferPage({ sessions }: Props) {
+function TransferPage({ sessions: allSessions }: Props) {
+  // Transfers are written into Copilot session folders; Claude Code sessions are read-only.
+  const sessions = useMemo(() => allSessions.filter((s) => s.source === 'copilot'), [allSessions])
   const [source, setSource] = useState<SessionSummary | null>(null)
   const [target, setTarget] = useState<SessionSummary | null>(null)
   const [context, setContext] = useState<SessionContext | null>(null)
