@@ -38,7 +38,7 @@ GridWatch reads the local session data written by [GitHub Copilot CLI](https://g
 ## ✨ Features
 
 - 📋 **Sessions overview** — browse all Copilot CLI sessions with live status, token utilisation, and last prompt
-- 🤖 **Claude Code sessions (read-only)** — Claude Code transcripts from `~/.claude/projects/` are listed alongside Copilot sessions with per-request token history, compactions, prompts, tools and agents; filter by source with COPILOT / CLAUDE
+- 🤖 **Claude Code sessions** — Claude Code transcripts from `~/.claude/projects/` are listed alongside Copilot sessions with per-request token history, compactions, prompts, tools and agents; filter by source with COPILOT / CLAUDE. Tag, note, pin, rename, archive and delete them like Copilot sessions (GridWatch never edits a transcript; archive and delete are refused while Claude Code is still running the session)
 - 🔍 **Search & filtering** — full-text search, multi-select tag filtering, and session type filter (All / Research / Review / Coding)
 - 🔬 **Session type detection** — automatically identifies research sessions (RESEARCH badge) and code review sessions (REVIEW badge, purple) by detecting Copilot's `code-review` agent usage
 - 📄 **Pagination** — sessions list paged at 20 per page for fast loading
@@ -242,9 +242,9 @@ GridWatch reads exclusively from local files — no network requests are made ex
 | Custom agent profiles    | `~/.copilot/agents/<name>.agent.md` (read-only — agent profiles with YAML frontmatter)          |
 | Trusted directories      | `~/.copilot/config.json` → `trustedFolders` array                                               |
 
-**Claude Code sessions (optional, read-only):**
+**Claude Code sessions (optional):**
 
-If Claude Code is installed, its sessions appear alongside Copilot sessions with a CLAUDE badge and can be filtered with the COPILOT / CLAUDE source filter. GridWatch never writes to these files; tags, notes, pinning, rename, archive and delete are Copilot-only for now.
+If Claude Code is installed, its sessions appear alongside Copilot sessions with a CLAUDE badge and can be filtered with the COPILOT / CLAUDE source filter. GridWatch never edits a transcript: tags, notes, pins and renames are stored in GridWatch's own app-data folder. Archive moves the transcript (and its folder) to `~/.claude/projects-archived/`; delete removes them. Both are refused while `~/.claude/sessions/` shows the session as running, or if the transcript changed in the last minute.
 
 | Data                                   | Source                                                                                                             |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
@@ -258,6 +258,8 @@ If Claude Code is installed, its sessions appear alongside Copilot sessions with
 | Data                       | Source                                                                                                                                                   |
 | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Archived sessions          | `~/.copilot/session-state-archived/<uuid>/` (moved here by GridWatch archive)                                                                            |
+| Claude session tags / notes | `<app data>/GridWatch/claude-meta/<uuid>.json` (tags, notes, pinned, title; Claude transcripts are never edited) |
+| Archived Claude sessions   | `~/.claude/projects-archived/<encoded-cwd>/<uuid>.jsonl` (+ `<uuid>/` folder), moved here by GridWatch archive |
 | Session tags / custom data | `~/.copilot/session-state/<uuid>/gridwatch.json` (tags, notes, plus a `tokenStats` snapshot so token figures survive Copilot's ~14-day log pruning)              |
 | Skill tags / relationships | `~/.copilot/skills/<name>/gridwatch.json` (custom tags, `childSkills` and `linkedAgents` relationships, plus an `orchestration` block for orchestrator skills)                                              |
 | Orchestrator workflow      | `~/.copilot/skills/<name>/SKILL.md` (a GridWatch-managed block, anchored by `gridwatch:orchestration` markers, is regenerated in place; `SKILL.md.bak` holds the pre-regenerate backup)                          |
