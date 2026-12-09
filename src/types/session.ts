@@ -77,6 +77,16 @@ export interface SubagentUsage {
   costUSD?: number;
 }
 
+/** What the Transfer page can carry from a source session into a target session. */
+export interface TransferContext {
+  plan: string | null;
+  checkpoints: string[];
+  notes: string;
+  tags: string[];
+  /** Recent user prompts; filled for Claude sources only. */
+  prompts: string[];
+}
+
 /** Which CLI produced the session. Claude Code sessions are read-only in GridWatch. */
 export type SessionSource = 'copilot' | 'claude';
 
