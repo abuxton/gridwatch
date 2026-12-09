@@ -1,25 +1,20 @@
 import { useState, useMemo, memo } from 'react'
-import type { SessionSummary, UserMessage } from '../types/session'
+import type { SessionSummary, TransferContext, UserMessage } from '../types/session'
 import SessionPicker from '../components/SessionPicker'
+import { buildTransferMarkdown, hasTransferContent } from '../lib/transferContent'
 import styles from './TransferPage.module.css'
 
 interface Props {
   sessions: SessionSummary[]
 }
 
-interface SessionContext {
-  plan: string | null
-  checkpoints: string[]
-  notes: string
-  tags: string[]
-}
-
-function TransferPage({ sessions: allSessions }: Props) {
-  // Transfers are written into Copilot session folders, which Claude Code sessions don't have (see #8).
-  const sessions = useMemo(() => allSessions.filter((s) => s.source === 'copilot'), [allSessions])
+function TransferPage({ sessions }: Props) {
+  // Any session can be the source; transfers are written into Copilot session folders, so only
+  // Copilot sessions can be the target.
+  const targets = useMemo(() => sessions.filter((s) => s.source === 'copilot'), [sessions])
   const [source, setSource] = useState<SessionSummary | null>(null)
   const [target, setTarget] = useState<SessionSummary | null>(null)
-  const [context, setContext] = useState<SessionContext | null>(null)
+  const [context, setContext] = useState<TransferContext | null>(null)
   const [sourceMessages, setSourceMessages] = useState<UserMessage[]>([])
   const [loading, setLoading] = useState(false)
   const [generating, setGenerating] = useState(false)
@@ -54,46 +49,25 @@ function TransferPage({ sessions: allSessions }: Props) {
     setError(null)
   }
 
-  const hasContent = context && (context.plan || context.checkpoints.length > 0 || context.notes)
+  const hasContent = context !== null && hasTransferContent(context)
 
   const transferPlan = async () => {
     if (!source || !target || !context) return
     setError(null)
     setTransferred(false)
 
-    // Build transfer content
-    const parts: string[] = []
-    parts.push(`> Transferred from session: **${source.summary || source.id.slice(0, 12)}**`)
-    parts.push(`> Date: ${new Date().toISOString().slice(0, 10)}`)
-    parts.push('')
-
-    if (context.plan) {
-      parts.push('## Source Plan\n')
-      parts.push(context.plan)
-      parts.push('')
-    }
-    if (context.checkpoints.length > 0) {
-      parts.push('## Session History\n')
-      for (const cp of context.checkpoints) {
-        parts.push(cp)
-        parts.push('')
-      }
-    }
-    if (context.notes) {
-      parts.push('## Notes\n')
-      parts.push(context.notes)
-      parts.push('')
-    }
-    if (context.tags.length > 0) {
-      parts.push(`## Tags\n\n${context.tags.join(', ')}`)
-    }
+    const markdown = buildTransferMarkdown(
+      source.summary || source.id.slice(0, 12),
+      new Date().toISOString().slice(0, 10),
+      context,
+    )
 
     try {
-      const filename = await window.gridwatchAPI.writeTransfer(target.id, parts.join('\n'))
+      const filename = await window.gridwatchAPI.writeTransfer(target.id, markdown)
       if (filename) {
         // Merge tags
         if (context.tags.length > 0) {
-          const targetSession = sessions.find(s => s.id === target.id)
+          const targetSession = targets.find(s => s.id === target.id)
           const merged = Array.from(new Set([...(targetSession?.tags ?? []), ...context.tags]))
           await window.gridwatchAPI.setTags(target.id, merged)
         }
@@ -127,7 +101,7 @@ function TransferPage({ sessions: allSessions }: Props) {
 
     try {
       const res = await window.gridwatchAPI.analyseSession([
-        `You are a session context summariser. Condense the following Copilot CLI session context into a clear, actionable brief that can prime a new session. Focus on: what was being built, key decisions made, current state, and next steps. Output as markdown.\n\n${sourceText.join('\n\n---\n\n')}`,
+        `You are a session context summariser. Condense the following coding-assistant session context (Claude Code or GitHub Copilot CLI) into a clear, actionable brief that can prime a new session. Focus on: what was being built, key decisions made, current state, and next steps. Output as markdown.\n\n${sourceText.join('\n\n---\n\n')}`,
       ])
       // The analyse endpoint returns InsightResult, but we sent a custom prompt
       // so the response may be in the summary field or we need to handle differently
@@ -167,6 +141,11 @@ function TransferPage({ sessions: allSessions }: Props) {
             onSelect={handleSourceSelect}
             placeholder="Search source session…"
           />
+          {source?.source === 'claude' && (
+            <div className={styles.actionInfo}>
+              Claude Code session: includes compaction summaries and recent prompts.
+            </div>
+          )}
         </div>
 
         <div className={styles.arrow}>→</div>
@@ -175,7 +154,7 @@ function TransferPage({ sessions: allSessions }: Props) {
         <div className={styles.pickerSection}>
           <div className={styles.pickerLabel}>TARGET SESSION</div>
           <SessionPicker
-            sessions={sessions}
+            sessions={targets}
             selected={target}
             onSelect={handleTargetSelect}
             placeholder="Search target session…"
@@ -229,7 +208,7 @@ function TransferPage({ sessions: allSessions }: Props) {
                   📋 COPY CONTEXT
                 </button>
                 <div className={styles.actionInfo}>
-                  Copies the raw plan, checkpoints, notes, and tags verbatim from the source session into the target. No API key required.
+                  Copies the raw plan, checkpoints, notes, and tags verbatim from the source session into the target (plus recent prompts for Claude sources). No API key required.
                 </div>
               </div>
               <div className={styles.actionCard}>
