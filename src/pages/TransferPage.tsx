@@ -15,7 +15,7 @@ interface SessionContext {
 }
 
 function TransferPage({ sessions: allSessions }: Props) {
-  // Transfers are written into Copilot session folders; Claude Code sessions are read-only.
+  // Transfers are written into Copilot session folders, which Claude Code sessions don't have (see #8).
   const sessions = useMemo(() => allSessions.filter((s) => s.source === 'copilot'), [allSessions])
   const [source, setSource] = useState<SessionSummary | null>(null)
   const [target, setTarget] = useState<SessionSummary | null>(null)

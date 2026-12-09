@@ -576,16 +576,16 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
                       title="Reveal session transcript"
                       aria-label="Reveal session transcript"
                     >⊞</button>
-                  ) : (<>
-                  <button
-                    className={styles.openFolderBtn}
-                    onClick={() => void window.gridwatchAPI.openItemFolder('session', selectedSession.id).catch(() => {})}
-                    title="Open session folder"
-                    aria-label="Open session folder"
-                  >⊞</button>
+                  ) : (
+                    <button
+                      className={styles.openFolderBtn}
+                      onClick={() => void window.gridwatchAPI.openItemFolder('session', selectedSession.id).catch(() => {})}
+                      title="Open session folder"
+                      aria-label="Open session folder"
+                    >⊞</button>
+                  )}
                   <button className={styles.archiveBtn} onClick={() => { setConfirm('archive'); setActionError(null) }} title="Archive session">⊟</button>
                   <button className={styles.deleteBtn} onClick={() => { setConfirm('delete'); setActionError(null) }} title="Delete session">⊗</button>
-                  </>)}
                   <button className={styles.closeBtn} onClick={() => setSelectedSession(null)}>×</button>
                 </div>
               </>
@@ -605,8 +605,12 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
             <div className={confirm === 'delete' ? styles.confirmDelete : styles.confirmArchive}>
               <span>
                 {confirm === 'archive'
-                  ? '⊟ ARCHIVE this session? It will be moved to session-state-archived/'
-                  : '⊗ PERMANENTLY DELETE this session? This cannot be undone.'}
+                  ? (isClaude
+                    ? '⊟ ARCHIVE this session? Its transcript will be moved to ~/.claude/projects-archived/ and `claude --resume` will no longer find it.'
+                    : '⊟ ARCHIVE this session? It will be moved to session-state-archived/')
+                  : (isClaude
+                    ? "⊗ PERMANENTLY DELETE this session's transcript? This cannot be undone."
+                    : '⊗ PERMANENTLY DELETE this session? This cannot be undone.')}
               </span>
               <div className={styles.confirmActions}>
                 <button
@@ -679,14 +683,6 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
               </>
             )}
           </div>
-
-          {isClaude && (
-            <div className={styles.section}>
-              <div className={styles.tokenNote}>
-                Archive and delete are not available for Claude Code sessions yet.
-              </div>
-            </div>
-          )}
 
           {/* Tags */}
           <div className={styles.section}>

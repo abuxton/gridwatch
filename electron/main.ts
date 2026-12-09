@@ -17,7 +17,8 @@ import type { AutoTagRule } from '../src/types/autotag'
 import type { OrchestrationConfig, OrchestrationStatus } from '../src/types/skill'
 import { claudeMetaFile, parseClaudeMeta } from './claude-meta'
 import { isRevealAllowed } from './reveal-policy'
-import { claudeProjectsDir, listClaudeTranscripts, parseClaudeTranscript, type ParsedClaudeSession } from './claude-sessions'
+import { archiveClaudeSession, deleteClaudeSession, isPidAlive, liveClaudeSessionIds } from './claude-session-files'
+import { claudeConfigDir, claudeProjectsDir, listClaudeTranscripts, parseClaudeTranscript, type ParsedClaudeSession } from './claude-sessions'
 import {
   buildManagedBlock,
   computeOrchestrationStatus,
@@ -1195,6 +1196,30 @@ function isClaudeSession(sessionId: string): boolean {
   return claudeTranscriptPaths.has(sessionId)
 }
 
+// Archive or delete a Claude session's files. Refused while Claude Code reports the session
+// as running, or if its transcript changed in the last minute (it may be mid-write).
+const CLAUDE_RECENT_WRITE_MS = 60_000
+
+async function claudeSessionFileAction(sessionId: string, action: 'archive' | 'delete'): Promise<{ ok: boolean; error?: string }> {
+  const transcript = claudeTranscriptPaths.get(sessionId)
+  if (!transcript) return { ok: false, error: 'Session not found' }
+  const live = await liveClaudeSessionIds(path.join(claudeConfigDir(), 'sessions'), isPidAlive)
+  const fp = await fileFingerprint(transcript)
+  const mtimeMs = fp ? Number(fp.split(':')[1]) : NaN
+  if (live.has(sessionId) || (Number.isFinite(mtimeMs) && Date.now() - mtimeMs < CLAUDE_RECENT_WRITE_MS)) {
+    return { ok: false, error: 'Session is still running in Claude Code' }
+  }
+  const metaFile = sessionMetaPath(sessionId)
+  const result = action === 'archive'
+    ? await archiveClaudeSession(transcript, claudeProjectsDir(), path.join(claudeConfigDir(), 'projects-archived'))
+    : await deleteClaudeSession(transcript)
+  if (result.ok) {
+    await fs.promises.rm(metaFile, { force: true }).catch(() => {})
+    claudeTranscriptPaths.delete(sessionId)
+  }
+  return result
+}
+
 async function scanClaudeSessions(): Promise<SessionData[]> {
   const transcripts = await listClaudeTranscripts()
   const live = new Set(transcripts.map((t) => t.id))
@@ -1452,7 +1477,7 @@ ipcMain.handle('sessions:archive', async (_event, sessionId: string): Promise<{ 
   invalidateSessionsCache()
   try {
     if (!isValidSessionId(sessionId)) return { ok: false, error: 'Invalid session ID' }
-    if (isClaudeSession(sessionId)) return { ok: false, error: 'Claude Code sessions are read-only in GridWatch' }
+    if (isClaudeSession(sessionId)) return claudeSessionFileAction(sessionId, 'archive')
     const sessionDir = path.join(os.homedir(), '.copilot', 'session-state', sessionId)
     if (!fs.existsSync(sessionDir)) return { ok: false, error: 'Session not found' }
 
@@ -1486,7 +1511,7 @@ ipcMain.handle('sessions:delete', async (_event, sessionId: string): Promise<{ o
   invalidateSessionsCache()
   try {
     if (!isValidSessionId(sessionId)) return { ok: false, error: 'Invalid session ID' }
-    if (isClaudeSession(sessionId)) return { ok: false, error: 'Claude Code sessions are read-only in GridWatch' }
+    if (isClaudeSession(sessionId)) return claudeSessionFileAction(sessionId, 'delete')
     const sessionDir = path.join(os.homedir(), '.copilot', 'session-state', sessionId)
     if (!fs.existsSync(sessionDir)) return { ok: false, error: 'Session not found' }
 
