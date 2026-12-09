@@ -69,6 +69,8 @@ export interface SessionSummary {
   peakUtilisation: number;
   /** Context-window size (denominator) seen on the peak utilisation log line, if known. */
   contextWindow?: number;
+  /** True when the context window was inferred rather than known for the model (Claude only). */
+  contextWindowEstimated?: boolean;
   /** First recorded token count / utilisation for the session ("Initial"), if known. */
   initialTokens?: number;
   initialUtilisation?: number;

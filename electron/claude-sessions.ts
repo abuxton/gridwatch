@@ -36,7 +36,10 @@ export interface ParsedClaudeSession {
   peakTokens: number
   initialTokens?: number
   contextWindow?: number
+  contextWindowEstimated: boolean
   model?: string
+  /** Every model that answered in the main thread, in first-use order. */
+  models: string[]
 }
 
 export function claudeConfigDir(): string {
@@ -77,10 +80,38 @@ export async function listClaudeTranscripts(projectsDir = claudeProjectsDir()): 
   return out
 }
 
-// Claude models default to a 200K window; 1M-context variants are not distinguishable by
-// the model id recorded in the transcript, so occupancy above 200K implies the larger window.
-const DEFAULT_WINDOW = 200_000
-const LARGE_WINDOW = 1_000_000
+// Context windows by model family (Claude model table, checked 2026-12-09). Transcripts never
+// record the window itself, so it is inferred from the model id. Order matters: the first
+// matching rule wins.
+const WINDOW_1M = 1_000_000
+const WINDOW_200K = 200_000
+const CONTEXT_WINDOW_RULES: [RegExp, number][] = [
+  [/^claude-(fable|mythos)-/, WINDOW_1M],
+  [/^claude-opus-(5|4-[678])\b/, WINDOW_1M],
+  [/^claude-sonnet-(5|4-6)\b/, WINDOW_1M],
+  [/^claude-haiku-5\b/, WINDOW_1M],
+  [/^claude-(opus|sonnet|haiku)-4\b/, WINDOW_200K],
+  [/^claude-3/, WINDOW_200K],
+]
+
+/** Context window for a known Claude model id, or undefined if the id isn't recognised. */
+export function claudeContextWindow(model: string): number | undefined {
+  // Tolerate provider prefixes (e.g. Bedrock "us.anthropic.") and "@version" suffixes.
+  const id = model.toLowerCase().replace(/^(?:[a-z]+\.)?anthropic\./, '').split('@')[0]
+  return CONTEXT_WINDOW_RULES.find(([re]) => re.test(id))?.[1]
+}
+
+/**
+ * Window for a session that used these models. Uses the largest known window; falls back to
+ * 200K (or 1M if the peak didn't fit) and marks the result as estimated when no model is
+ * recognised or the observed peak exceeds the table value.
+ */
+export function windowForModels(models: string[], peak: number): { window: number; estimated: boolean } {
+  const known = models.map(claudeContextWindow).filter((w): w is number => w !== undefined)
+  const best = known.length ? Math.max(...known) : undefined
+  if (best !== undefined && peak <= best) return { window: best, estimated: false }
+  return { window: peak > WINDOW_200K ? WINDOW_1M : WINDOW_200K, estimated: true }
+}
 
 // Keep IPC payloads small: long sessions can have thousands of API requests.
 const MAX_HISTORY_POINTS = 400
@@ -166,7 +197,10 @@ export async function parseClaudeTranscript(
     tokenHistory: [],
     compactions: [],
     peakTokens: 0,
+    contextWindowEstimated: false,
+    models: [],
   }
+  const models = new Set<string>()
   const tools = new Set<string>()
   const agents = new Set<string>()
   const files = new Set<string>()
@@ -252,6 +286,7 @@ export async function parseClaudeTranscript(
         const model = typeof m.model === 'string' && m.model !== '<synthetic>' ? m.model : undefined
         if (model) {
           s.model = model
+          models.add(model)
           for (const um of awaitingModel) um.model = model
           awaitingModel = []
         }
@@ -285,14 +320,16 @@ export async function parseClaudeTranscript(
   s.title = customTitle || aiTitle || legacySummary
   s.toolsUsed = Array.from(tools)
   s.agentTypes = Array.from(agents)
+  s.models = Array.from(models)
   s.filesModified = Array.from(files)
 
   rawHistory.sort((a, b) => a.timestamp.localeCompare(b.timestamp))
   s.peakTokens = rawHistory.reduce((mx, p) => Math.max(mx, p.tokens), 0)
   s.initialTokens = rawHistory[0]?.tokens
   if (s.peakTokens > 0) {
-    s.contextWindow = s.peakTokens > DEFAULT_WINDOW ? LARGE_WINDOW : DEFAULT_WINDOW
-    const w = s.contextWindow
+    const { window: w, estimated } = windowForModels([...models], s.peakTokens)
+    s.contextWindow = w
+    s.contextWindowEstimated = estimated
     for (const p of rawHistory) p.utilisation = (p.tokens / w) * 100
     for (const c of s.compactions) c.triggerUtilisation = (c.triggerUtilisation / w) * 100
   } else {

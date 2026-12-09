@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { listClaudeTranscripts, normaliseUserText, parseClaudeTranscript, type ForEachLine, type ParsedClaudeSession } from './claude-sessions'
+import { claudeContextWindow, listClaudeTranscripts, normaliseUserText, parseClaudeTranscript, windowForModels, type ForEachLine, type ParsedClaudeSession } from './claude-sessions'
 import { fixture, readLines } from './__fixtures__/claude/fixtures'
 
 const ID = '00000000-0000-4000-8000-000000000001'
@@ -31,7 +31,13 @@ describe('parseClaudeTranscript', () => {
     expect(s.tokenHistory.map((p) => p.tokens)).toEqual([1100, 2000])
     expect(s.peakTokens).toBe(2000)
     expect(s.initialTokens).toBe(1100)
-    expect(s.contextWindow).toBe(200000)
+  })
+
+  it('uses the model table for the context window', async () => {
+    const s = await parse('basic.jsonl')
+    expect(s.models).toEqual(['claude-opus-5-5'])
+    expect(s.contextWindow).toBe(1000000)
+    expect(s.contextWindowEstimated).toBe(false)
   })
 
   it('collects tools, agents and edited files', async () => {
@@ -117,5 +123,30 @@ describe('listClaudeTranscripts', () => {
 
   it('returns [] for a missing directory', async () => {
     expect(await listClaudeTranscripts('/nonexistent-gridwatch-test-dir')).toEqual([])
+  })
+})
+
+describe('claudeContextWindow', () => {
+  it.each([
+    ['claude-opus-5-5', 1000000],
+    ['claude-haiku-4-5-20251001', 200000],
+    ['claude-sonnet-4-5-20250929', 200000],
+    ['claude-opus-4-8', 1000000],
+    ['claude-3-7-sonnet-latest', 200000],
+    ['gpt-5', undefined],
+  ])('%s', (model, expected) => {
+    expect(claudeContextWindow(model)).toBe(expected)
+  })
+})
+
+describe('windowForModels', () => {
+  it.each([
+    [['claude-opus-5-5'], 2000, { window: 1000000, estimated: false }],
+    [['claude-haiku-4-5'], 250000, { window: 1000000, estimated: true }],
+    [['claude-next-9'], 50000, { window: 200000, estimated: true }],
+    [['claude-next-9'], 300000, { window: 1000000, estimated: true }],
+    [['claude-haiku-4-5', 'claude-opus-5-5'], 10, { window: 1000000, estimated: false }],
+  ])('%j at %i tokens', (models, peak, expected) => {
+    expect(windowForModels(models, peak)).toEqual(expected)
   })
 })

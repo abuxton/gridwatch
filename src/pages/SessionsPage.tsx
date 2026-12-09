@@ -767,10 +767,11 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
                   const initUtil = selectedSession.initialUtilisation as number
                   const initTok = selectedSession.initialTokens
                   const win = selectedSession.contextWindow
+                  const est = selectedSession.contextWindowEstimated ? '~' : ''
                   return (
                     <div className={styles.tokenBarRow}>
                       <span className={styles.tokenBarRowLabel}>Initial</span>
-                      <div className={styles.tokenBar} title={`Initial: ${initUtil.toFixed(1)}%${initTok != null ? ` — ${initTok.toLocaleString()}${win ? ` / ${win.toLocaleString()}` : ''} tokens` : ''}`}>
+                      <div className={styles.tokenBar} title={`Initial: ${initUtil.toFixed(1)}%${initTok != null ? ` — ${initTok.toLocaleString()}${win ? ` / ${est}${win.toLocaleString()}` : ''} tokens` : ''}`}>
                         <div
                           className={styles.tokenBarFillCurrent}
                           style={{ width: `${Math.min(100, initUtil)}%` }}
@@ -784,7 +785,7 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
                 })()}
                 <div className={styles.tokenBarRow}>
                   <span className={styles.tokenBarRowLabel}>Peak</span>
-                  <div className={styles.tokenBar} title={`Peak: ${selectedSession.peakUtilisation.toFixed(1)}% — ${selectedSession.peakTokens.toLocaleString()}${selectedSession.contextWindow ? ` / ${selectedSession.contextWindow.toLocaleString()}` : ''} tokens`}>
+                  <div className={styles.tokenBar} title={`Peak: ${selectedSession.peakUtilisation.toFixed(1)}% — ${selectedSession.peakTokens.toLocaleString()}${selectedSession.contextWindow ? ` / ${selectedSession.contextWindowEstimated ? '~' : ''}${selectedSession.contextWindow.toLocaleString()}` : ''} tokens`}>
                     <div
                       className={styles.tokenBarFillPeak}
                       style={{ width: `${Math.min(100, selectedSession.peakUtilisation)}%` }}
@@ -795,6 +796,11 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
                   </div>
                 </div>
               </div>
+              {selectedSession.contextWindowEstimated && (
+                <div className={styles.tokenNote} style={{ marginTop: '6px', fontSize: 'calc(10 * var(--font-scale, 1) * 1px)' }}>
+                  Context window estimated from the model name ({selectedSession.contextWindow?.toLocaleString()} tokens).
+                </div>
+              )}
               {selectedSession.tokenStatsCached && (
                 <div className={styles.tokenNote} style={{ marginTop: '6px', fontSize: 'calc(10 * var(--font-scale, 1) * 1px)' }}>
                   From saved snapshot — Copilot's process log for this session has been pruned.
