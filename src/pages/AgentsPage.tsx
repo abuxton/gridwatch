@@ -1,6 +1,7 @@
 import { useState, useMemo, useEffect, memo } from 'react'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
+import { claudeAgentGroups, filterBySource } from '../lib/sessionStats'
 import type { SessionSummary } from '../types/session'
 import type { CustomAgentData } from '../types/agent'
 import styles from './AgentsPage.module.css'
@@ -12,7 +13,7 @@ interface BuiltInAgent {
   id: string
   displayName: string
   description: string
-  badge: 'research' | 'review' | 'coding'
+  badge: 'research' | 'review' | 'coding' | 'claude'
   sessions: SessionSummary[]
 }
 
@@ -62,6 +63,18 @@ function buildBuiltInAgents(sessions: SessionSummary[]): BuiltInAgent[] {
   ]
 }
 
+/** One entry per Claude Code subagent type (Explore, general-purpose, …), from Claude sessions only. */
+function buildClaudeAgents(sessions: SessionSummary[]): BuiltInAgent[] {
+  return claudeAgentGroups(sessions).map(({ type, sessions: list }) => ({
+    kind: 'built-in',
+    id: `claude-${type}`,
+    displayName: type,
+    description: `Claude Code subagent type used in ${list.length} session${list.length === 1 ? '' : 's'}.`,
+    badge: 'claude',
+    sessions: list,
+  }))
+}
+
 /** Build custom agent entries from the agents directory scan, linking matching sessions */
 function buildCustomAgents(customAgents: CustomAgentData[], sessions: SessionSummary[]): CustomAgent[] {
   return customAgents.map(agent => {
@@ -105,6 +118,7 @@ function badgeLabel(badge: AgentType['badge']): string {
     case 'review': return 'REVIEW'
     case 'coding': return 'CODING'
     case 'custom': return 'CUSTOM'
+    case 'claude': return 'CLAUDE'
   }
 }
 
@@ -158,9 +172,12 @@ function AgentsPage({ sessions, refreshKey, focusAgent, onFocusHandled }: Agents
   }, [selected?.kind === 'custom' ? selected.data.name : null, activeFile])
 
   const agentTypes = useMemo(() => {
-    const builtIn = buildBuiltInAgents(sessions)
-    const custom = buildCustomAgents(customAgents, sessions)
-    return [...builtIn, ...custom]
+    // Built-in and custom agents are Copilot concepts; Claude sessions are listed under their
+    // subagent types instead of being counted as Copilot "Coding" sessions.
+    const copilot = filterBySource(sessions, 'copilot')
+    const builtIn = buildBuiltInAgents(copilot)
+    const custom = buildCustomAgents(customAgents, copilot)
+    return [...builtIn, ...custom, ...buildClaudeAgents(sessions)]
   }, [sessions, customAgents])
 
   // Precomputed here rather than in the render loop, where it allocated and parsed two Date
