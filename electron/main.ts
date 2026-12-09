@@ -157,7 +157,8 @@ const CACHE_TTL = 60_000 // 60 seconds — exceeds the renderer's 30s auto-refre
                          // periodic refresh is served from memory; user mutations (rename,
                          // archive, delete, tags, notes, orchestration) invalidate it eagerly.
 
-let logTokensCache: { data: { date: string; tokens: number; utilisation: number }[]; timestamp: number } | null = null
+type DailyTokens = { date: string; tokens: number; utilisation: number; source: SessionSummary['source'] }
+let logTokensCache: { data: DailyTokens[]; timestamp: number } | null = null
 const LOG_TOKENS_CACHE_TTL = 15_000 // 15 seconds
 
 let mcpServersCache: { data: McpServerData[]; timestamp: number } | null = null
@@ -1396,25 +1397,28 @@ ipcMain.handle('sessions:get-detail', async (_event, sessionId: string): Promise
 
 ipcMain.handle(
   'sessions:get-log-tokens',
-  async (): Promise<{ date: string; tokens: number; utilisation: number }[]> => {
+  async (): Promise<DailyTokens[]> => {
     if (logTokensCache && Date.now() - logTokensCache.timestamp < LOG_TOKENS_CACHE_TTL) {
       return logTokensCache.data
     }
     try {
-      // Aggregate the peak tokens/utilisation per calendar day across all sessions. Token
+      // Aggregate the peak tokens/utilisation per calendar day and source across all sessions. Token
       // history is sourced from events.jsonl compaction snapshots (or legacy log samples) via
       // loadAllSessions, so this survives Copilot's process-log pruning and stays consistent
       // with the per-session numbers shown elsewhere.
       const sessions = await loadAllSessions()
-      const map = new Map<string, { tokens: number; utilisation: number }>()
+      const map = new Map<string, DailyTokens>()
+      let source: DailyTokens['source'] = 'copilot'
 
       const consider = (date: string, tokens: number, utilisation: number): void => {
         if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || tokens <= 0) return
-        const existing = map.get(date)
-        if (!existing || tokens > existing.tokens) map.set(date, { tokens, utilisation })
+        const key = `${date}|${source}`
+        const existing = map.get(key)
+        if (!existing || tokens > existing.tokens) map.set(key, { date, tokens, utilisation, source })
       }
 
       for (const s of sessions) {
+        source = s.source
         const history = s.tokenHistory ?? []
         if (history.length > 0) {
           for (const p of history) consider((p.timestamp || '').slice(0, 10), p.tokens, p.utilisation)
@@ -1424,9 +1428,9 @@ ipcMain.handle(
         }
       }
 
-      const results = Array.from(map.entries())
-        .map(([date, { tokens, utilisation }]) => ({ date, tokens, utilisation }))
-        .sort((a, b) => a.date.localeCompare(b.date))
+      // The renderer re-aggregates by date after applying its source filter.
+      const results = Array.from(map.values())
+        .sort((a, b) => a.date.localeCompare(b.date) || a.source.localeCompare(b.source))
       logTokensCache = { data: results, timestamp: Date.now() }
       return results
     } catch {
