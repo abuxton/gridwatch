@@ -10,6 +10,8 @@ import {
 } from 'recharts'
 import type { SessionSummary } from '../types/session'
 import TagFilter, { filterByTags } from '../components/TagFilter'
+import SourceFilter from '../components/SourceFilter'
+import { filterBySource, formatUSD, sumCost, type SourceFilterValue } from '../lib/sessionStats'
 import { useThemeColors } from '../hooks/useThemeColors'
 import styles from './ActivityPage.module.css'
 
@@ -196,9 +198,11 @@ const ActivityHeatmap = memo(function ActivityHeatmap({
 
 function ActivityPage({ sessions }: Props) {
   const [selectedTags, setSelectedTags] = useState<Set<string>>(new Set())
+  const [source, setSource] = useState<SourceFilterValue>('all')
   const colors = useThemeColors()
 
-  const filtered = useMemo(() => filterByTags(sessions, selectedTags), [sessions, selectedTags])
+  const filtered = useMemo(() => filterByTags(filterBySource(sessions, source), selectedTags), [sessions, source, selectedTags])
+  const cost = useMemo(() => sumCost(filtered), [filtered])
 
   // ── Session count by day ──────────────────────────────────
   const sessionCountByDay = useMemo(() => {
@@ -283,6 +287,7 @@ function ActivityPage({ sessions }: Props) {
   return (
     <div className={styles.page}>
       <div className={styles.pageTitle}>ACTIVITY</div>
+      <SourceFilter sessions={sessions} value={source} onChange={setSource} />
       <TagFilter sessions={sessions} selectedTags={selectedTags} onChange={setSelectedTags} />
 
       {/* ── Stats bar ─────────────────────────── */}
@@ -303,6 +308,12 @@ function ActivityPage({ sessions }: Props) {
           <div className={styles.statValue} title={favTool}>{favTool}</div>
           <div className={styles.statLabel}>MOST USED TOOL</div>
         </div>
+        {cost.withCost + cost.withoutCost > 0 && (
+          <div className={styles.statCard} title={cost.withoutCost > 0 ? `${cost.withoutCost} Claude session(s) have no cost data` : undefined}>
+            <div className={styles.statValue}>{cost.withCost > 0 ? formatUSD(cost.totalUSD) : '—'}</div>
+            <div className={styles.statLabel}>{cost.withCost > 0 ? 'CLAUDE COST' : 'CLAUDE COST · NO COST DATA'}</div>
+          </div>
+        )}
       </div>
 
       <ActivityHeatmap cells={cells} monthLabels={monthLabels} sessionCountByDay={sessionCountByDay} />

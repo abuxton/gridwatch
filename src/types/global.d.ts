@@ -25,7 +25,7 @@ declare global {
       getSessions: () => Promise<SessionData[]>;
       getSessionSummaries: () => Promise<SessionSummary[]>;
       getSessionDetail: (sessionId: string) => Promise<SessionDetail | null>;
-      getLogTokens: () => Promise<{ date: string; tokens: number; utilisation: number }[]>;
+      getLogTokens: () => Promise<{ date: string; tokens: number; utilisation: number; source: 'copilot' | 'claude' }[]>;
       renameSession: (sessionId: string, newSummary: string) => Promise<boolean>;
       archiveSession: (sessionId: string) => Promise<{ ok: boolean; error?: string }>;
       deleteSession: (sessionId: string) => Promise<{ ok: boolean; error?: string }>;

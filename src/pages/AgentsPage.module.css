@@ -121,6 +121,11 @@
   color: var(--tron-orange);
 }
 
+.badge_claude {
+  border: 1px solid var(--tron-yellow);
+  color: var(--tron-yellow);
+}
+
 /* ── Detail panel ── */
 
 .detailPanel {

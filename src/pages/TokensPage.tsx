@@ -8,8 +8,10 @@ import {
   Tooltip,
   ResponsiveContainer,
 } from 'recharts'
-import type { SessionSummary } from '../types/session'
+import type { SessionSource, SessionSummary } from '../types/session'
 import TagFilter, { filterByTags } from '../components/TagFilter'
+import SourceFilter from '../components/SourceFilter'
+import { filterBySource, formatUSD, sumCost, type SourceFilterValue } from '../lib/sessionStats'
 import { useThemeColors } from '../hooks/useThemeColors'
 import styles from './TokensPage.module.css'
 
@@ -21,6 +23,7 @@ interface LogTokenEntry {
   date: string
   tokens: number
   utilisation: number
+  source: SessionSource
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -61,6 +64,7 @@ function TokensPage({ sessions }: Props) {
   const [logTokens, setLogTokens] = useState<LogTokenEntry[]>([])
   const [range, setRange] = useState<TimeRange>('1D')
   const [selectedTags, setSelectedTags] = useState<Set<string>>(new Set())
+  const [source, setSource] = useState<SourceFilterValue>('all')
   const [loading, setLoading] = useState(true)
   const colors = useThemeColors()
 
@@ -71,7 +75,9 @@ function TokensPage({ sessions }: Props) {
       .finally(() => setLoading(false))
   }, [])
 
-  const filtered = useMemo(() => filterByTags(sessions, selectedTags), [sessions, selectedTags])
+  const filtered = useMemo(() => filterByTags(filterBySource(sessions, source), selectedTags), [sessions, source, selectedTags])
+  const cost = useMemo(() => sumCost(filtered), [filtered])
+  const showCost = cost.withCost + cost.withoutCost > 0
   const sessionsWithData = useMemo(() => filtered.filter((s) => s.peakTokens > 0), [filtered])
   const avgUtilisation = useMemo(() => sessionsWithData.length > 0
     ? sessionsWithData.reduce((sum, s) => sum + s.peakUtilisation, 0) / sessionsWithData.length
@@ -84,7 +90,7 @@ function TokensPage({ sessions }: Props) {
   // Aggregate by date (multiple log files can share the same date), keeping peak tokens
   const lineData = useMemo(() => {
     const map = new Map<string, { tokens: number; utilisation: number }>()
-    logTokens.forEach((entry) => {
+    filterBySource(logTokens, source).forEach((entry) => {
       const existing = map.get(entry.date)
       if (!existing || entry.tokens > existing.tokens) {
         map.set(entry.date, { tokens: entry.tokens, utilisation: entry.utilisation })
@@ -96,7 +102,7 @@ function TokensPage({ sessions }: Props) {
         .map(([date, { tokens, utilisation }]) => ({ date, tokens, util: utilisation })),
       range,
     )
-  }, [logTokens, range])
+  }, [logTokens, range, source])
 
   const sortedSessions = useMemo(
     () => [...sessionsWithData].sort((a, b) => b.peakTokens - a.peakTokens),
@@ -117,6 +123,7 @@ function TokensPage({ sessions }: Props) {
   return (
     <div className={styles.page}>
       <div className={styles.pageTitle}>TOKEN USAGE</div>
+      <SourceFilter sessions={sessions} value={source} onChange={setSource} />
       <TagFilter sessions={sessions} selectedTags={selectedTags} onChange={setSelectedTags} />
 
       <div className={styles.statsRow}>
@@ -132,6 +139,14 @@ function TokensPage({ sessions }: Props) {
           <div className={styles.statValue}>{maxTokens.toLocaleString()}</div>
           <div className={styles.statLabel}>MAX TOKENS SEEN</div>
         </div>
+        {showCost && (
+          <div className={styles.statCard} title={cost.withoutCost > 0 ? `${cost.withoutCost} Claude session(s) have no cost data` : undefined}>
+            <div className={styles.statValue}>{cost.withCost > 0 ? formatUSD(cost.totalUSD) : '—'}</div>
+            <div className={styles.statLabel}>
+              {cost.withCost > 0 ? `CLAUDE COST · ${cost.withCost} SESSION${cost.withCost === 1 ? '' : 'S'}` : 'CLAUDE COST · NO COST DATA'}
+            </div>
+          </div>
+        )}
       </div>
 
       {!hasData && (
@@ -182,8 +197,10 @@ function TokensPage({ sessions }: Props) {
               <tr className={styles.tableHeader}>
                 <th className={styles.thLeft}>SUMMARY</th>
                 <th className={styles.thLeft}>REPOSITORY</th>
+                <th className={styles.thLeft}>SOURCE</th>
                 <th className={styles.thRight}>PEAK TOKENS</th>
                 <th className={styles.thRight}>PEAK %</th>
+                {showCost && <th className={styles.thRight}>COST</th>}
                 <th className={styles.thBar}></th>
               </tr>
             </thead>
@@ -196,8 +213,12 @@ function TokensPage({ sessions }: Props) {
                     <tr key={s.id} className={styles.tableRow}>
                       <td className={styles.tdSummary}>{summary}</td>
                       <td className={styles.tdRepo}>{repo}</td>
+                      <td className={styles.tdRepo}>{s.source.toUpperCase()}</td>
                       <td className={styles.tdRight}>{s.peakTokens.toLocaleString()}</td>
-                      <td className={styles.tdRight}>{s.peakUtilisation.toFixed(1)}%</td>
+                      <td className={styles.tdRight}>{s.contextWindowEstimated ? '~' : ''}{s.peakUtilisation.toFixed(1)}%</td>
+                      {showCost && (
+                        <td className={styles.tdRight}>{s.cost?.totalCostUSD !== undefined ? formatUSD(s.cost.totalCostUSD) : '—'}</td>
+                      )}
                       <td className={styles.tdBar}>
                         <div className={styles.miniBarTrack}>
                           <div
