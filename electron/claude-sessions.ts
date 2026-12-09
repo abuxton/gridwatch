@@ -14,7 +14,7 @@
 import path from 'node:path'
 import os from 'node:os'
 import fs from 'node:fs'
-import type { TokenDataPoint, CompactionEvent } from '../src/types/session'
+import type { TokenDataPoint, CompactionEvent, ModelUsage, SessionCost } from '../src/types/session'
 
 export type ForEachLine = (file: string, onLine: (line: string) => void) => Promise<boolean>
 
@@ -40,6 +40,7 @@ export interface ParsedClaudeSession {
   model?: string
   /** Every model that answered in the main thread, in first-use order. */
   models: string[]
+  cost: SessionCost
 }
 
 export function claudeConfigDir(): string {
@@ -175,7 +176,43 @@ const AGENT_TOOLS = new Set(['Agent', 'Task'])
 
 // Only these top-level line types are parsed; everything else is skipped before JSON.parse
 // (api-request-blob and similar lines can be very large).
-const INTERESTING = ['"type":"user"', '"type":"assistant"', '"type":"system"', '"type":"ai-title"', '"type":"custom-title"', '"type":"last-prompt"', '"type":"summary"']
+const INTERESTING = ['"type":"cost-state"', '"type":"user"', '"type":"assistant"', '"type":"system"', '"type":"ai-title"', '"type":"custom-title"', '"type":"last-prompt"', '"type":"summary"']
+
+const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
+
+/**
+ * Token sums always come from the main thread's per-request usage. Cost, durations, lines and
+ * the per-model breakdown come from Claude Code's last cost-state entry when there is one
+ * (it also covers background calls such as title generation).
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function buildCost(perRequest: Map<string, ModelUsage>, costState: any): SessionCost {
+  const sum = (k: keyof Omit<ModelUsage, 'model' | 'costUSD'>) => [...perRequest.values()].reduce((t, m) => t + m[k], 0)
+  let byModel: ModelUsage[] = [...perRequest.values()]
+  const mu = costState?.modelUsage
+  if (mu && typeof mu === 'object') {
+    byModel = Object.entries(mu as Record<string, Record<string, unknown>>).map(([model, u]) => ({
+      model,
+      costUSD: num(u?.costUSD),
+      inputTokens: num(u?.inputTokens) ?? 0,
+      outputTokens: num(u?.outputTokens) ?? 0,
+      cacheReadTokens: num(u?.cacheReadInputTokens) ?? 0,
+      cacheCreationTokens: num(u?.cacheCreationInputTokens) ?? 0,
+    }))
+  }
+  byModel.sort((a, b) => (b.costUSD ?? 0) - (a.costUSD ?? 0) || b.outputTokens - a.outputTokens)
+  return {
+    totalCostUSD: num(costState?.totalCostUSD),
+    apiDurationMs: num(costState?.totalAPIDuration),
+    linesAdded: num(costState?.totalLinesAdded),
+    linesRemoved: num(costState?.totalLinesRemoved),
+    inputTokens: sum('inputTokens'),
+    outputTokens: sum('outputTokens'),
+    cacheReadTokens: sum('cacheReadTokens'),
+    cacheCreationTokens: sum('cacheCreationTokens'),
+    byModel,
+  }
+}
 
 /**
  * Parse one transcript in a single streaming pass. Returns null if the read failed part-way
@@ -199,7 +236,11 @@ export async function parseClaudeTranscript(
     peakTokens: 0,
     contextWindowEstimated: false,
     models: [],
+    cost: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, byModel: [] },
   }
+  const usageByModel = new Map<string, ModelUsage>()
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let lastCostState: any
   const models = new Set<string>()
   const tools = new Set<string>()
   const agents = new Set<string>()
@@ -240,6 +281,9 @@ export async function parseClaudeTranscript(
         return
       case 'summary':
         if (typeof e.summary === 'string' && e.summary.trim()) legacySummary = e.summary.trim()
+        return
+      case 'cost-state':
+        lastCostState = e // written after each turn; the last one is the session total
         return
       case 'last-prompt':
         if (typeof e.lastPrompt === 'string') {
@@ -309,6 +353,12 @@ export async function parseClaudeTranscript(
           if (mid) seenMessageIds.add(mid)
           const n = (k: string): number => (typeof u[k] === 'number' ? u[k] : 0)
           const tokens = n('input_tokens') + n('cache_read_input_tokens') + n('cache_creation_input_tokens')
+          let mu = usageByModel.get(model)
+          if (!mu) usageByModel.set(model, (mu = { model, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 }))
+          mu.inputTokens += n('input_tokens')
+          mu.outputTokens += n('output_tokens')
+          mu.cacheReadTokens += n('cache_read_input_tokens')
+          mu.cacheCreationTokens += n('cache_creation_input_tokens')
           if (tokens > 0) rawHistory.push({ timestamp: ts || '', tokens, utilisation: 0 })
         }
         return
@@ -321,6 +371,7 @@ export async function parseClaudeTranscript(
   s.toolsUsed = Array.from(tools)
   s.agentTypes = Array.from(agents)
   s.models = Array.from(models)
+  s.cost = buildCost(usageByModel, lastCostState)
   s.filesModified = Array.from(files)
 
   rawHistory.sort((a, b) => a.timestamp.localeCompare(b.timestamp))

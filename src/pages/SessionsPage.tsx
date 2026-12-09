@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo, memo } from 'react'
+import { Fragment, useState, useEffect, useRef, useMemo, memo } from 'react'
 import type { MouseEvent as ReactMouseEvent } from 'react'
 import type { SessionSummary, SessionDetail } from '../types/session'
 import TagInput from '../components/TagInput'
@@ -815,6 +815,52 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
               </div>
             </div>
           ) : null}
+
+          {/* Usage and cost (Claude sessions) */}
+          {selectedSession.cost && (() => {
+            const c = selectedSession.cost
+            const prompt = c.inputTokens + c.cacheReadTokens + c.cacheCreationTokens
+            const fmtUSD = (n: number) => `$${n < 0.01 && n > 0 ? n.toFixed(4) : n.toFixed(2)}`
+            return (
+              <div className={styles.section}>
+                <div className={styles.sectionTitle}>
+                  USAGE
+                  <span
+                    className={styles.infoTip}
+                    data-tip="Cost and line counts come from Claude Code's own tracking. Token totals cover the main conversation's API requests (subagents are listed separately)."
+                  > ⓘ</span>
+                </div>
+                <div className={styles.metaGrid}>
+                  {c.totalCostUSD !== undefined && (<>
+                    <span className={styles.metaKey}>COST</span>
+                    <span className={styles.metaVal}>{fmtUSD(c.totalCostUSD)}</span>
+                  </>)}
+                  <span className={styles.metaKey}>OUTPUT</span>
+                  <span className={styles.metaVal}>{c.outputTokens.toLocaleString()} tokens</span>
+                  {prompt > 0 && (<>
+                    <span className={styles.metaKey}>CACHE HIT</span>
+                    <span className={styles.metaVal}>{((c.cacheReadTokens / prompt) * 100).toFixed(1)}% of {prompt.toLocaleString()} input tokens</span>
+                  </>)}
+                  {c.apiDurationMs !== undefined && (<>
+                    <span className={styles.metaKey}>API TIME</span>
+                    <span className={styles.metaVal}>{(c.apiDurationMs / 1000).toFixed(1)}s</span>
+                  </>)}
+                  {c.linesAdded !== undefined && (<>
+                    <span className={styles.metaKey}>LINES</span>
+                    <span className={styles.metaVal}>+{c.linesAdded} / −{c.linesRemoved ?? 0}</span>
+                  </>)}
+                  {c.byModel.map((m) => (
+                    <Fragment key={m.model}>
+                      <span className={styles.metaKey}>{m.model}</span>
+                      <span className={styles.metaVal}>
+                        {m.costUSD !== undefined ? `${fmtUSD(m.costUSD)} · ` : ''}out {m.outputTokens.toLocaleString()}
+                      </span>
+                    </Fragment>
+                  ))}
+                </div>
+              </div>
+            )
+          })()}
 
           {/* Context cost breakdown */}
           {sessionDetail?.contextCost && sessionDetail.contextCost.items.length > 0 && (

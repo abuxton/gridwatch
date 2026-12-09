@@ -55,6 +55,28 @@ describe('parseClaudeTranscript', () => {
     expect(s.compactions[0].triggerUtilisation).toBeCloseTo(25)
   })
 
+  it('reads cost from the last cost-state and sums per-request usage', async () => {
+    const { cost } = await parse('cost.jsonl')
+    expect(cost.totalCostUSD).toBe(0.5)
+    expect(cost.apiDurationMs).toBe(1200)
+    expect(cost.linesAdded).toBe(8)
+    expect(cost.linesRemoved).toBe(2)
+    expect(cost.outputTokens).toBe(150)
+    expect(cost.inputTokens).toBe(30)
+    expect(cost.cacheReadTokens).toBe(3000)
+    expect(cost.cacheCreationTokens).toBe(5)
+    expect(cost.byModel.map((m) => m.model)).toEqual(['claude-opus-5-5', 'claude-haiku-5-5'])
+    expect(cost.byModel[0]).toMatchObject({ costUSD: 0.49, outputTokens: 150, cacheReadTokens: 3000 })
+  })
+
+  it('falls back to per-request usage when there is no cost-state', async () => {
+    const { cost } = await parse('basic.jsonl')
+    expect(cost.totalCostUSD).toBeUndefined()
+    expect(cost.outputTokens).toBe(0)
+    expect(cost.cacheReadTokens).toBe(1000)
+    expect(cost.byModel).toEqual([{ model: 'claude-opus-5-5', inputTokens: 2010, outputTokens: 0, cacheReadTokens: 1000, cacheCreationTokens: 90 }])
+  })
+
   it('handles metadata-only transcripts', async () => {
     const s = await parse('metadata-only.jsonl')
     expect(s.userMessages).toHaveLength(0)
