@@ -1,4 +1,4 @@
-import type { SessionData, SessionSummary, SessionDetail } from './session';
+import type { SessionData, SessionSummary, SessionDetail, TransferContext } from './session';
 import type { SkillData, OrchestrationConfig, OrchestrationStatus } from './skill';
 import type { McpServerData } from './mcp';
 import type { CustomAgentData } from './agent';
@@ -32,12 +32,7 @@ declare global {
       setTags: (sessionId: string, tags: string[]) => Promise<boolean>;
       setNotes: (sessionId: string, notes: string) => Promise<boolean>;
       setPinned: (sessionId: string, pinned: boolean) => Promise<boolean>;
-      getContext: (sessionId: string) => Promise<{
-        plan: string | null;
-        checkpoints: string[];
-        notes: string;
-        tags: string[];
-      }>;
+      getContext: (sessionId: string) => Promise<TransferContext>;
       writeTransfer: (sessionId: string, content: string) => Promise<string | null>;
       listTransfers: (sessionId: string) => Promise<{ name: string; date: string; size: number }[]>;
       readTransfer: (sessionId: string, filename: string) => Promise<string | null>;

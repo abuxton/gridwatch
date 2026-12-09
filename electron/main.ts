@@ -7,7 +7,7 @@ import fs from 'node:fs'
 import readline from 'node:readline'
 import https from 'node:https'
 import { randomUUID, createHash } from 'node:crypto'
-import type { SessionData, SessionSummary, SessionDetail, SubagentUsage, TokenDataPoint, RewindSnapshot, CompactionEvent, ContextCostItem } from '../src/types/session'
+import type { SessionData, SessionSummary, SessionDetail, SubagentUsage, TransferContext, TokenDataPoint, RewindSnapshot, CompactionEvent, ContextCostItem } from '../src/types/session'
 import type { SkillData, SkillFile } from '../src/types/skill'
 import type { CustomAgentData } from '../src/types/agent'
 import type { McpServerData, McpEnvVar, McpTool } from '../src/types/mcp'
@@ -17,6 +17,7 @@ import type { AutoTagRule } from '../src/types/autotag'
 import type { OrchestrationConfig, OrchestrationStatus } from '../src/types/skill'
 import { claudeMetaFile, parseClaudeMeta } from './claude-meta'
 import { isRevealAllowed } from './reveal-policy'
+import { claudeTransferContext } from './claude-context'
 import { archiveClaudeSession, deleteClaudeSession, isPidAlive, liveClaudeSessionIds } from './claude-session-files'
 import { claudeConfigDir, claudeProjectsDir, listClaudeTranscripts, parseClaudeSubagents, parseClaudeTranscript, type ParsedClaudeSession } from './claude-sessions'
 import {
@@ -1608,15 +1609,20 @@ ipcMain.handle('sessions:set-pinned', async (_e, sessionId: string, pinned: bool
 
 // ── IPC: sessions:get-context ─────────────────────────────────────────────────
 
-ipcMain.handle('sessions:get-context', async (_e, sessionId: string): Promise<{
-  plan: string | null
-  checkpoints: string[]
-  notes: string
-  tags: string[]
-}> => {
-  if (!isValidSessionId(sessionId)) return { plan: null, checkpoints: [], notes: '', tags: [] }
+ipcMain.handle('sessions:get-context', async (_e, sessionId: string): Promise<TransferContext> => {
+  const empty: TransferContext = { plan: null, checkpoints: [], notes: '', tags: [], prompts: [] }
+  if (!isValidSessionId(sessionId)) return empty
+  if (isClaudeSession(sessionId)) {
+    // Compaction summaries, recent prompts, and GridWatch's own notes/tags for the session.
+    const session = (await loadAllSessions()).find((s) => s.id === sessionId)
+    if (!session) return empty
+    let metaRaw: unknown = null
+    const metaText = await readTextMaybe(sessionMetaPath(sessionId))
+    if (metaText !== null) { try { metaRaw = JSON.parse(metaText) } catch { /* corrupt: treat as empty */ } }
+    return claudeTransferContext(session.compactions, session.userMessages.map((m) => m.content), parseClaudeMeta(metaRaw))
+  }
   const sessionDir = path.join(os.homedir(), '.copilot', 'session-state', sessionId)
-  const result = { plan: null as string | null, checkpoints: [] as string[], notes: '', tags: [] as string[] }
+  const result: TransferContext = { ...empty }
   if (!fs.existsSync(sessionDir)) return result
 
   // Read plan.md
