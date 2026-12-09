@@ -65,6 +65,18 @@ export interface SessionCost {
   byModel: ModelUsage[];
 }
 
+/** One subagent run inside a Claude Code session. */
+export interface SubagentUsage {
+  agentId: string;
+  type: string;
+  description?: string;
+  model?: string;
+  peakTokens: number;
+  outputTokens: number;
+  toolCalls: number;
+  costUSD?: number;
+}
+
 /** Which CLI produced the session. Claude Code sessions are read-only in GridWatch. */
 export type SessionSource = 'copilot' | 'claude';
 
@@ -121,6 +133,8 @@ export interface SessionDetail {
   filesModified: string[];
   researchReports: string[];
   contextCost?: ContextCost;
+  /** Claude sessions only; loaded with the detail, not the list. */
+  subagents?: SubagentUsage[];
 }
 
 /** Full session data — summary + detail combined. */

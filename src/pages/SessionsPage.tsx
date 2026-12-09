@@ -862,6 +862,23 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
             )
           })()}
 
+          {/* Subagents (Claude sessions) */}
+          {(sessionDetail?.subagents ?? []).length > 0 && (
+            <div className={styles.section}>
+              <div className={styles.sectionTitle}>SUBAGENTS ({sessionDetail!.subagents!.length})</div>
+              <div className={styles.metaGrid}>
+                {sessionDetail!.subagents!.map((a) => (
+                  <Fragment key={a.agentId}>
+                    <span className={styles.metaKey} title={a.agentId}>{a.type}</span>
+                    <span className={styles.metaVal} title={a.model}>
+                      {a.description ? `${a.description} · ` : ''}peak {a.peakTokens.toLocaleString()} · out {a.outputTokens.toLocaleString()} · tools {a.toolCalls}
+                    </span>
+                  </Fragment>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Context cost breakdown */}
           {sessionDetail?.contextCost && sessionDetail.contextCost.items.length > 0 && (
             <div className={styles.section}>

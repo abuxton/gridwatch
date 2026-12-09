@@ -14,7 +14,7 @@
 import path from 'node:path'
 import os from 'node:os'
 import fs from 'node:fs'
-import type { TokenDataPoint, CompactionEvent, ModelUsage, SessionCost } from '../src/types/session'
+import type { TokenDataPoint, CompactionEvent, ModelUsage, SessionCost, SubagentUsage } from '../src/types/session'
 
 export type ForEachLine = (file: string, onLine: (line: string) => void) => Promise<boolean>
 
@@ -41,6 +41,8 @@ export interface ParsedClaudeSession {
   /** Every model that answered in the main thread, in first-use order. */
   models: string[]
   cost: SessionCost
+  /** Number of tool_use blocks issued. */
+  toolCalls: number
 }
 
 export function claudeConfigDir(): string {
@@ -223,7 +225,11 @@ export async function parseClaudeTranscript(
   file: string,
   id: string,
   forEachLine: ForEachLine,
+  opts: { includeSidechain?: boolean } = {},
 ): Promise<ParsedClaudeSession | null> {
+  // Subagent transcripts mark every line as sidechain; the main transcript's sidechain lines
+  // belong to subagents and are excluded.
+  const skipSidechain = !opts.includeSidechain
   const s: ParsedClaudeSession = {
     id,
     cwd: '',
@@ -237,6 +243,7 @@ export async function parseClaudeTranscript(
     contextWindowEstimated: false,
     models: [],
     cost: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, byModel: [] },
+    toolCalls: 0,
   }
   const usageByModel = new Map<string, ModelUsage>()
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -305,7 +312,7 @@ export async function parseClaudeTranscript(
         }
         return
       case 'user': {
-        if (e.isSidechain) return
+        if (e.isSidechain && skipSidechain) return
         const content = e.message?.content
         if (e.isCompactSummary) {
           if (awaitingCompactSummary && typeof content === 'string') {
@@ -324,7 +331,7 @@ export async function parseClaudeTranscript(
         return
       }
       case 'assistant': {
-        if (e.isSidechain) return
+        if (e.isSidechain && skipSidechain) return
         const m = e.message
         if (!m || typeof m !== 'object') return
         const model = typeof m.model === 'string' && m.model !== '<synthetic>' ? m.model : undefined
@@ -338,6 +345,7 @@ export async function parseClaudeTranscript(
           for (const b of m.content) {
             if (!b || b.type !== 'tool_use' || typeof b.name !== 'string') continue
             tools.add(b.name)
+            s.toolCalls++
             const input = b.input && typeof b.input === 'object' ? b.input : {}
             if (AGENT_TOOLS.has(b.name)) agents.add(typeof input.subagent_type === 'string' ? input.subagent_type : 'general-purpose')
             if (FILE_EDIT_TOOLS.has(b.name)) {
@@ -388,4 +396,40 @@ export async function parseClaudeTranscript(
   }
   s.tokenHistory = downsample(rawHistory)
   return s
+}
+
+/**
+ * Parse the subagent transcripts of a session: `<transcript without .jsonl>/subagents/agent-*.jsonl`,
+ * each optionally described by a sibling `agent-*.meta.json`. Largest output first.
+ */
+export async function parseClaudeSubagents(transcriptFile: string, forEachLine: ForEachLine): Promise<SubagentUsage[]> {
+  const dir = path.join(transcriptFile.replace(/\.jsonl$/, ''), 'subagents')
+  let names: string[]
+  try {
+    names = (await fs.promises.readdir(dir)).filter((f) => /^agent-.+\.jsonl$/.test(f))
+  } catch {
+    return []
+  }
+  const out: SubagentUsage[] = []
+  for (const name of names) {
+    const agentId = name.slice('agent-'.length, -'.jsonl'.length)
+    const parsed = await parseClaudeTranscript(path.join(dir, name), agentId, forEachLine, { includeSidechain: true })
+    if (!parsed) continue
+    let meta: Record<string, unknown> = {}
+    try {
+      const raw = JSON.parse(await fs.promises.readFile(path.join(dir, `agent-${agentId}.meta.json`), 'utf-8'))
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) meta = raw
+    } catch { /* missing or corrupt meta */ }
+    out.push({
+      agentId,
+      type: typeof meta.agentType === 'string' && meta.agentType ? meta.agentType : 'unknown',
+      description: typeof meta.description === 'string' ? meta.description : undefined,
+      model: parsed.model,
+      peakTokens: parsed.peakTokens,
+      outputTokens: parsed.cost.outputTokens,
+      toolCalls: parsed.toolCalls,
+      costUSD: parsed.cost.totalCostUSD,
+    })
+  }
+  return out.sort((a, b) => b.outputTokens - a.outputTokens)
 }

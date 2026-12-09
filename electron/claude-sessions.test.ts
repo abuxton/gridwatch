@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { claudeContextWindow, listClaudeTranscripts, normaliseUserText, parseClaudeTranscript, windowForModels, type ForEachLine, type ParsedClaudeSession } from './claude-sessions'
+import { claudeContextWindow, listClaudeTranscripts, normaliseUserText, parseClaudeSubagents, parseClaudeTranscript, windowForModels, type ForEachLine, type ParsedClaudeSession } from './claude-sessions'
 import { fixture, readLines } from './__fixtures__/claude/fixtures'
 
 const ID = '00000000-0000-4000-8000-000000000001'
@@ -170,5 +170,29 @@ describe('windowForModels', () => {
     [['claude-haiku-4-5', 'claude-opus-5-5'], 10, { window: 1000000, estimated: false }],
   ])('%j at %i tokens', (models, peak, expected) => {
     expect(windowForModels(models, peak)).toEqual(expected)
+  })
+})
+
+describe('parseClaudeSubagents', () => {
+  const SUB = 'sub/00000000-0000-4000-8000-000000000002.jsonl'
+
+  it('lists subagents with type, description and usage, largest output first', async () => {
+    const agents = await parseClaudeSubagents(fixture(SUB), readLines)
+    expect(agents.map((a) => a.agentId)).toEqual(['a1', 'a2'])
+    expect(agents[0]).toMatchObject({ type: 'Explore', description: 'Find files', model: 'claude-haiku-5-5', peakTokens: 12000, outputTokens: 40, toolCalls: 1 })
+  })
+
+  it('falls back to type "unknown" without a meta file', async () => {
+    const agents = await parseClaudeSubagents(fixture(SUB), readLines)
+    expect(agents[1]).toMatchObject({ agentId: 'a2', type: 'unknown', outputTokens: 5 })
+  })
+
+  it('keeps subagent tokens out of the parent session', async () => {
+    const parent = (await parseClaudeTranscript(fixture(SUB), ID, readLines))!
+    expect(parent.peakTokens).toBe(3000)
+  })
+
+  it('returns [] when there is no subagents folder', async () => {
+    expect(await parseClaudeSubagents(fixture('basic.jsonl'), readLines)).toEqual([])
   })
 })
