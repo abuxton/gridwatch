@@ -1,0 +1,121 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { listClaudeTranscripts, normaliseUserText, parseClaudeTranscript, type ForEachLine, type ParsedClaudeSession } from './claude-sessions'
+import { fixture, readLines } from './__fixtures__/claude/fixtures'
+
+const ID = '00000000-0000-4000-8000-000000000001'
+
+async function parse(name: string): Promise<ParsedClaudeSession> {
+  const s = await parseClaudeTranscript(fixture(name), ID, readLines)
+  expect(s).not.toBeNull()
+  return s!
+}
+
+describe('parseClaudeTranscript', () => {
+  it('extracts prompts, skipping meta and tool results, normalising slash commands', async () => {
+    const s = await parse('basic.jsonl')
+    expect(s.userMessages.map((m) => m.content)).toEqual(['hello', '/review 42'])
+    expect(s.userMessages[0].model).toBe('claude-opus-5-5')
+    expect(s.cwd).toBe('/home/dev/project')
+    expect(s.branch).toBe('main')
+  })
+
+  it('prefers custom-title over ai-title', async () => {
+    expect((await parse('basic.jsonl')).title).toBe('Renamed')
+  })
+
+  it('counts usage once per message id', async () => {
+    const s = await parse('basic.jsonl')
+    expect(s.tokenHistory.map((p) => p.tokens)).toEqual([1100, 2000])
+    expect(s.peakTokens).toBe(2000)
+    expect(s.initialTokens).toBe(1100)
+    expect(s.contextWindow).toBe(200000)
+  })
+
+  it('collects tools, agents and edited files', async () => {
+    const s = await parse('basic.jsonl')
+    expect([...s.toolsUsed].sort()).toEqual(['Agent', 'Edit'])
+    expect(s.agentTypes).toEqual(['Explore'])
+    expect(s.filesModified).toEqual(['/home/dev/project/a.ts'])
+  })
+
+  it('records compactions with summary, manual trigger and 1M window above 200K', async () => {
+    const s = await parse('compaction.jsonl')
+    expect(s.contextWindow).toBe(1000000)
+    expect(s.compactions).toHaveLength(1)
+    expect(s.compactions[0]).toMatchObject({ forced: true, summary: 'Summary text', checkpointContent: 'Summary text' })
+    expect(s.compactions[0].triggerUtilisation).toBeCloseTo(25)
+  })
+
+  it('handles metadata-only transcripts', async () => {
+    const s = await parse('metadata-only.jsonl')
+    expect(s.userMessages).toHaveLength(0)
+    expect(s.peakTokens).toBe(0)
+  })
+
+  it('skips a truncated trailing line', async () => {
+    expect((await parse('malformed.jsonl')).userMessages.map((m) => m.content)).toEqual(['ok'])
+  })
+
+  it('ignores sidechain lines', async () => {
+    const s = await parse('sidechain.jsonl')
+    expect(s.userMessages.map((m) => m.content)).toEqual(['main'])
+    expect(s.peakTokens).toBe(0)
+  })
+
+  it('returns null when the read fails part-way', async () => {
+    expect(await parseClaudeTranscript(fixture('basic.jsonl'), ID, async () => false)).toBeNull()
+  })
+
+  it('caps history at 400 points and keeps the peak', async () => {
+    const lines = Array.from({ length: 1000 }, (_, i) => JSON.stringify({
+      type: 'assistant',
+      timestamp: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString(),
+      message: { id: `msg_${i}`, model: 'claude-opus-5-5', usage: { input_tokens: i === 517 ? 150000 : 1000 + i } },
+    }))
+    const inMemory: ForEachLine = async (_file, onLine) => {
+      lines.forEach(onLine)
+      return true
+    }
+    const s = (await parseClaudeTranscript('synthetic', ID, inMemory))!
+    expect(s.tokenHistory).toHaveLength(400)
+    expect(Math.max(...s.tokenHistory.map((p) => p.tokens))).toBe(150000)
+  })
+})
+
+describe('normaliseUserText', () => {
+  it.each([
+    ['<system-reminder>x', null],
+    ['  ', null],
+    ['[Request interrupted by user]', null],
+    ['hi', 'hi'],
+  ])('%s', (input, expected) => {
+    expect(normaliseUserText(input)).toBe(expected)
+  })
+})
+
+describe('listClaudeTranscripts', () => {
+  const UUID = '00000000-0000-4000-8000-0000000000aa'
+  let tmp: string | undefined
+
+  afterEach(() => {
+    if (tmp) fs.rmSync(tmp, { recursive: true, force: true })
+    tmp = undefined
+  })
+
+  it('lists only top-level UUID-named .jsonl files', async () => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gw-claude-'))
+    const proj = path.join(tmp, '-home-dev-project')
+    fs.mkdirSync(path.join(proj, UUID, 'subagents'), { recursive: true })
+    fs.writeFileSync(path.join(proj, `${UUID}.jsonl`), '')
+    fs.writeFileSync(path.join(proj, 'notes.jsonl'), '')
+    fs.writeFileSync(path.join(proj, UUID, 'subagents', 'agent-1.jsonl'), '')
+    expect((await listClaudeTranscripts(tmp)).map((t) => t.id)).toEqual([UUID])
+  })
+
+  it('returns [] for a missing directory', async () => {
+    expect(await listClaudeTranscripts('/nonexistent-gridwatch-test-dir')).toEqual([])
+  })
+})
