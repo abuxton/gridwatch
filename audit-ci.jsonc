@@ -1,0 +1,13 @@
+{
+  "$schema": "https://github.com/IBM/audit-ci/raw/main/docs/schema.json",
+  // Same threshold as the previous `npm audit --audit-level=high` step.
+  "high": true,
+  "allowlist": [
+    // tar is a build-time-only dependency (electron-builder > app-builder-lib, and its
+    // node-gyp); `npm ls tar --omit=dev` is empty, so it is not shipped in the app.
+    // electron-builder 26.18.1 (latest) still pins tar 7.x. npm audit reports these
+    // advisories without a dependency path, so they can only be allowlisted by module name.
+    // Remove once electron-builder ships a patched tar. See #17.
+    "tar"
+  ]
+}
