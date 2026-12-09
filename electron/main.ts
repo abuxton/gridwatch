@@ -15,6 +15,7 @@ import type { LspServerData } from '../src/types/lsp'
 import type { AllowedDirectory } from '../src/types/dirs'
 import type { AutoTagRule } from '../src/types/autotag'
 import type { OrchestrationConfig, OrchestrationStatus } from '../src/types/skill'
+import { claudeMetaFile, parseClaudeMeta } from './claude-meta'
 import { claudeProjectsDir, listClaudeTranscripts, parseClaudeTranscript, type ParsedClaudeSession } from './claude-sessions'
 import {
   buildManagedBlock,
@@ -178,8 +179,19 @@ function invalidateSessionsCache() {
 
 const metaWriteQueues = new Map<string, Promise<void>>()
 
+// Claude sessions keep GridWatch metadata in the app-data folder (their transcripts are never
+// written); Copilot sessions keep it beside the session as gridwatch.json.
+function claudeMetaDir(): string {
+  return path.join(app.getPath('userData'), 'claude-meta')
+}
+
 function sessionMetaPath(sessionId: string): string {
+  if (isClaudeSession(sessionId)) return claudeMetaFile(claudeMetaDir(), sessionId)
   return path.join(os.homedir(), '.copilot', 'session-state', sessionId, 'gridwatch.json')
+}
+
+function sessionExists(sessionId: string): boolean {
+  return isClaudeSession(sessionId) || fs.existsSync(path.join(os.homedir(), '.copilot', 'session-state', sessionId))
 }
 
 // Returns the parsed object, {} if missing, or null if the file exists but is unreadable/invalid.
@@ -294,6 +306,7 @@ function mutateSessionMeta(
       if (existing === null) return // unreadable/corrupt — don't clobber
       const updated = mutator(existing)
       if (updated === null) return
+      await fs.promises.mkdir(path.dirname(file), { recursive: true })
       await atomicWriteJsonAsync(file, updated)
     } catch { /* ignore write failures */ }
   })
@@ -1216,13 +1229,17 @@ async function scanClaudeSessions(): Promise<SessionData[]> {
       const window = parsed.contextWindow
       const util = (n: number): number => (window ? (n / window) * 100 : 0)
       const lastGenuine = [...parsed.userMessages].reverse().find((m) => m.content.trim())?.content
+      let metaRaw: unknown = null
+      const metaText = await readTextMaybe(sessionMetaPath(id))
+      if (metaText !== null) { try { metaRaw = JSON.parse(metaText) } catch { /* corrupt: treat as empty */ } }
+      const meta = parseClaudeMeta(metaRaw)
 
       return {
         id,
         source: 'claude',
         cwd: parsed.cwd,
         branch: parsed.branch,
-        summary: parsed.title,
+        summary: meta.title ?? parsed.title,
         summaryCount: 0,
         createdAt,
         updatedAt,
@@ -1231,10 +1248,10 @@ async function scanClaudeSessions(): Promise<SessionData[]> {
         claudeVersion: parsed.claudeVersion,
         lastUserMessage: parsed.lastPrompt || lastGenuine,
         userMessages: parsed.userMessages,
-        tags: [],
+        tags: meta.tags,
         autoTags: [],
-        notes: '',
-        pinned: false,
+        notes: meta.notes,
+        pinned: meta.pinned,
         rewindSnapshots: [],
         filesModified: parsed.filesModified,
         peakTokens: parsed.peakTokens,
@@ -1389,6 +1406,13 @@ ipcMain.handle('sessions:rename', async (_event, sessionId: string, newSummary: 
   invalidateSessionsCache()
   try {
     if (!isValidSessionId(sessionId)) return false
+    if (isClaudeSession(sessionId)) {
+      // Stored as a GridWatch title; the Claude transcript is never modified.
+      const title = typeof newSummary === 'string' ? newSummary.replace(/[\r\n]+/g, ' ').trim() : ''
+      if (!title || title.length > 1000) return false
+      await mutateSessionMeta(sessionId, (meta) => ({ ...meta, title }))
+      return true
+    }
     const sessionDir = path.join(os.homedir(), '.copilot', 'session-state', sessionId)
     const yamlPath = path.join(sessionDir, 'workspace.yaml')
     if (!fs.existsSync(yamlPath)) return false
@@ -1491,8 +1515,7 @@ ipcMain.handle('sessions:set-tags', async (_e, sessionId: string, tags: string[]
   invalidateSessionsCache()
   try {
     if (!isValidSessionId(sessionId)) return false
-    const sessionDir = path.join(os.homedir(), '.copilot', 'session-state', sessionId)
-    if (!fs.existsSync(sessionDir)) return false
+    if (!sessionExists(sessionId)) return false
     await mutateSessionMeta(sessionId, (meta) => ({ ...meta, tags }))
     return true
   } catch {
@@ -1507,8 +1530,7 @@ ipcMain.handle('sessions:set-notes', async (_e, sessionId: string, notes: string
   try {
     if (!isValidSessionId(sessionId)) return false
     const safeNotes = typeof notes === 'string' ? notes.slice(0, 100_000) : ''
-    const sessionDir = path.join(os.homedir(), '.copilot', 'session-state', sessionId)
-    if (!fs.existsSync(sessionDir)) return false
+    if (!sessionExists(sessionId)) return false
     await mutateSessionMeta(sessionId, (meta) => ({ ...meta, notes: safeNotes }))
     return true
   } catch {
@@ -1522,8 +1544,7 @@ ipcMain.handle('sessions:set-pinned', async (_e, sessionId: string, pinned: bool
   invalidateSessionsCache()
   try {
     if (!isValidSessionId(sessionId)) return false
-    const sessionDir = path.join(os.homedir(), '.copilot', 'session-state', sessionId)
-    if (!fs.existsSync(sessionDir)) return false
+    if (!sessionExists(sessionId)) return false
     await mutateSessionMeta(sessionId, (meta) => ({ ...meta, pinned: pinned === true }))
     return true
   } catch {
