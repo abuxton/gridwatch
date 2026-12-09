@@ -1,0 +1,30 @@
+.row {
+  display: flex;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.btn {
+  background: none;
+  border: 1px solid var(--tron-border);
+  color: var(--tron-text-dim);
+  font-family: inherit;
+  font-size: calc(9 * var(--font-scale, 1) * 1px);
+  letter-spacing: 1px;
+  padding: 4px 12px;
+  cursor: pointer;
+  transition: all 0.15s;
+  border-radius: 2px;
+}
+
+.btn:hover {
+  border-color: var(--tron-cyan);
+  color: var(--tron-cyan);
+}
+
+.btnActive {
+  background: color-mix(in srgb, var(--tron-cyan) 12%, transparent);
+  border-color: var(--tron-cyan);
+  color: var(--tron-cyan);
+  text-shadow: var(--tron-glow-cyan);
+}
