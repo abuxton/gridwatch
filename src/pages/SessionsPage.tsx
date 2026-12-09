@@ -1033,13 +1033,11 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
                 <div key={i} className={styles.fileItem}>
                   <span className={styles.fileName}>{basename(f)}</span>
                   <span className={styles.filePath}> {f}</span>
-                  {!isClaude && (
-                    <button
-                      className={styles.openFileBtn}
-                      onClick={() => window.gridwatchAPI.showInFolder(f)}
-                      title="Show in folder"
-                    >⊞</button>
-                  )}
+                  <button
+                    className={styles.openFileBtn}
+                    onClick={() => void window.gridwatchAPI.showInFolder(f).catch(() => {})}
+                    title="Show in folder"
+                  >⊞</button>
                 </div>
               ))}
               {sessionDetail!.filesModified.length > 20 && (

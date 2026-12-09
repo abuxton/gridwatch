@@ -16,6 +16,7 @@ import type { AllowedDirectory } from '../src/types/dirs'
 import type { AutoTagRule } from '../src/types/autotag'
 import type { OrchestrationConfig, OrchestrationStatus } from '../src/types/skill'
 import { claudeMetaFile, parseClaudeMeta } from './claude-meta'
+import { isRevealAllowed } from './reveal-policy'
 import { claudeProjectsDir, listClaudeTranscripts, parseClaudeTranscript, type ParsedClaudeSession } from './claude-sessions'
 import {
   buildManagedBlock,
@@ -1721,8 +1722,14 @@ ipcMain.handle('app:open-external', async (_e, url: string) => {
 
 ipcMain.handle('app:show-in-folder', async (_e, filePath: string) => {
   if (typeof filePath !== 'string') throw new Error('Invalid path')
-  const copilotBase = path.join(os.homedir(), '.copilot')
-  if (!isPathWithin(filePath, copilotBase)) throw new Error('Path outside allowed directory')
+  // Allowed: GridWatch's data folders, plus files inside a known session's project (e.g. the
+  // "files modified" list). Roots come from the scan, never from the renderer.
+  const roots = [
+    path.join(os.homedir(), '.copilot'),
+    claudeProjectsDir(),
+    ...(sessionsCache?.data ?? []).map((s) => s.gitRoot || s.cwd).filter((r): r is string => !!r),
+  ]
+  if (!isRevealAllowed(filePath, roots, os.homedir())) throw new Error('Path outside allowed directory')
   shell.showItemInFolder(filePath)
 })
 
