@@ -40,6 +40,43 @@ export interface ContextCost {
   totalTokens: number;
 }
 
+/** Token usage (and cost, when Claude Code recorded it) for one model within a session. */
+export interface ModelUsage {
+  model: string;
+  costUSD?: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheCreationTokens: number;
+}
+
+/** Usage and cost of a Claude Code session. Token sums cover the main thread's API requests. */
+export interface SessionCost {
+  /** From Claude Code's own cost tracking; undefined if the transcript has none. */
+  totalCostUSD?: number;
+  apiDurationMs?: number;
+  linesAdded?: number;
+  linesRemoved?: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheCreationTokens: number;
+  /** Sorted by cost, then output tokens, descending. */
+  byModel: ModelUsage[];
+}
+
+/** One subagent run inside a Claude Code session. */
+export interface SubagentUsage {
+  agentId: string;
+  type: string;
+  description?: string;
+  model?: string;
+  peakTokens: number;
+  outputTokens: number;
+  toolCalls: number;
+  costUSD?: number;
+}
+
 /** Which CLI produced the session. Claude Code sessions are read-only in GridWatch. */
 export type SessionSource = 'copilot' | 'claude';
 
@@ -69,6 +106,10 @@ export interface SessionSummary {
   peakUtilisation: number;
   /** Context-window size (denominator) seen on the peak utilisation log line, if known. */
   contextWindow?: number;
+  /** Claude sessions only. */
+  cost?: SessionCost;
+  /** True when the context window was inferred rather than known for the model (Claude only). */
+  contextWindowEstimated?: boolean;
   /** First recorded token count / utilisation for the session ("Initial"), if known. */
   initialTokens?: number;
   initialUtilisation?: number;
@@ -92,6 +133,8 @@ export interface SessionDetail {
   filesModified: string[];
   researchReports: string[];
   contextCost?: ContextCost;
+  /** Claude sessions only; loaded with the detail, not the list. */
+  subagents?: SubagentUsage[];
 }
 
 /** Full session data — summary + detail combined. */
