@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { listClaudeTranscripts, normaliseUserText, parseClaudeTranscript, type ForEachLine, type ParsedClaudeSession } from './claude-sessions'
+import { claudeContextWindow, listClaudeTranscripts, normaliseUserText, parseClaudeSubagents, parseClaudeTranscript, windowForModels, type ForEachLine, type ParsedClaudeSession } from './claude-sessions'
 import { fixture, readLines } from './__fixtures__/claude/fixtures'
 
 const ID = '00000000-0000-4000-8000-000000000001'
@@ -31,7 +31,13 @@ describe('parseClaudeTranscript', () => {
     expect(s.tokenHistory.map((p) => p.tokens)).toEqual([1100, 2000])
     expect(s.peakTokens).toBe(2000)
     expect(s.initialTokens).toBe(1100)
-    expect(s.contextWindow).toBe(200000)
+  })
+
+  it('uses the model table for the context window', async () => {
+    const s = await parse('basic.jsonl')
+    expect(s.models).toEqual(['claude-opus-5-5'])
+    expect(s.contextWindow).toBe(1000000)
+    expect(s.contextWindowEstimated).toBe(false)
   })
 
   it('collects tools, agents and edited files', async () => {
@@ -47,6 +53,28 @@ describe('parseClaudeTranscript', () => {
     expect(s.compactions).toHaveLength(1)
     expect(s.compactions[0]).toMatchObject({ forced: true, summary: 'Summary text', checkpointContent: 'Summary text' })
     expect(s.compactions[0].triggerUtilisation).toBeCloseTo(25)
+  })
+
+  it('reads cost from the last cost-state and sums per-request usage', async () => {
+    const { cost } = await parse('cost.jsonl')
+    expect(cost.totalCostUSD).toBe(0.5)
+    expect(cost.apiDurationMs).toBe(1200)
+    expect(cost.linesAdded).toBe(8)
+    expect(cost.linesRemoved).toBe(2)
+    expect(cost.outputTokens).toBe(150)
+    expect(cost.inputTokens).toBe(30)
+    expect(cost.cacheReadTokens).toBe(3000)
+    expect(cost.cacheCreationTokens).toBe(5)
+    expect(cost.byModel.map((m) => m.model)).toEqual(['claude-opus-5-5', 'claude-haiku-5-5'])
+    expect(cost.byModel[0]).toMatchObject({ costUSD: 0.49, outputTokens: 150, cacheReadTokens: 3000 })
+  })
+
+  it('falls back to per-request usage when there is no cost-state', async () => {
+    const { cost } = await parse('basic.jsonl')
+    expect(cost.totalCostUSD).toBeUndefined()
+    expect(cost.outputTokens).toBe(0)
+    expect(cost.cacheReadTokens).toBe(1000)
+    expect(cost.byModel).toEqual([{ model: 'claude-opus-5-5', inputTokens: 2010, outputTokens: 0, cacheReadTokens: 1000, cacheCreationTokens: 90 }])
   })
 
   it('handles metadata-only transcripts', async () => {
@@ -117,5 +145,54 @@ describe('listClaudeTranscripts', () => {
 
   it('returns [] for a missing directory', async () => {
     expect(await listClaudeTranscripts('/nonexistent-gridwatch-test-dir')).toEqual([])
+  })
+})
+
+describe('claudeContextWindow', () => {
+  it.each([
+    ['claude-opus-5-5', 1000000],
+    ['claude-haiku-4-5-20251001', 200000],
+    ['claude-sonnet-4-5-20250929', 200000],
+    ['claude-opus-4-8', 1000000],
+    ['claude-3-7-sonnet-latest', 200000],
+    ['gpt-5', undefined],
+  ])('%s', (model, expected) => {
+    expect(claudeContextWindow(model)).toBe(expected)
+  })
+})
+
+describe('windowForModels', () => {
+  it.each([
+    [['claude-opus-5-5'], 2000, { window: 1000000, estimated: false }],
+    [['claude-haiku-4-5'], 250000, { window: 1000000, estimated: true }],
+    [['claude-next-9'], 50000, { window: 200000, estimated: true }],
+    [['claude-next-9'], 300000, { window: 1000000, estimated: true }],
+    [['claude-haiku-4-5', 'claude-opus-5-5'], 10, { window: 1000000, estimated: false }],
+  ])('%j at %i tokens', (models, peak, expected) => {
+    expect(windowForModels(models, peak)).toEqual(expected)
+  })
+})
+
+describe('parseClaudeSubagents', () => {
+  const SUB = 'sub/00000000-0000-4000-8000-000000000002.jsonl'
+
+  it('lists subagents with type, description and usage, largest output first', async () => {
+    const agents = await parseClaudeSubagents(fixture(SUB), readLines)
+    expect(agents.map((a) => a.agentId)).toEqual(['a1', 'a2'])
+    expect(agents[0]).toMatchObject({ type: 'Explore', description: 'Find files', model: 'claude-haiku-5-5', peakTokens: 12000, outputTokens: 40, toolCalls: 1 })
+  })
+
+  it('falls back to type "unknown" without a meta file', async () => {
+    const agents = await parseClaudeSubagents(fixture(SUB), readLines)
+    expect(agents[1]).toMatchObject({ agentId: 'a2', type: 'unknown', outputTokens: 5 })
+  })
+
+  it('keeps subagent tokens out of the parent session', async () => {
+    const parent = (await parseClaudeTranscript(fixture(SUB), ID, readLines))!
+    expect(parent.peakTokens).toBe(3000)
+  })
+
+  it('returns [] when there is no subagents folder', async () => {
+    expect(await parseClaudeSubagents(fixture('basic.jsonl'), readLines)).toEqual([])
   })
 })

@@ -7,7 +7,7 @@ import fs from 'node:fs'
 import readline from 'node:readline'
 import https from 'node:https'
 import { randomUUID, createHash } from 'node:crypto'
-import type { SessionData, SessionSummary, SessionDetail, TokenDataPoint, RewindSnapshot, CompactionEvent, ContextCostItem } from '../src/types/session'
+import type { SessionData, SessionSummary, SessionDetail, SubagentUsage, TokenDataPoint, RewindSnapshot, CompactionEvent, ContextCostItem } from '../src/types/session'
 import type { SkillData, SkillFile } from '../src/types/skill'
 import type { CustomAgentData } from '../src/types/agent'
 import type { McpServerData, McpEnvVar, McpTool } from '../src/types/mcp'
@@ -18,7 +18,7 @@ import type { OrchestrationConfig, OrchestrationStatus } from '../src/types/skil
 import { claudeMetaFile, parseClaudeMeta } from './claude-meta'
 import { isRevealAllowed } from './reveal-policy'
 import { archiveClaudeSession, deleteClaudeSession, isPidAlive, liveClaudeSessionIds } from './claude-session-files'
-import { claudeConfigDir, claudeProjectsDir, listClaudeTranscripts, parseClaudeTranscript, type ParsedClaudeSession } from './claude-sessions'
+import { claudeConfigDir, claudeProjectsDir, listClaudeTranscripts, parseClaudeSubagents, parseClaudeTranscript, type ParsedClaudeSession } from './claude-sessions'
 import {
   buildManagedBlock,
   computeOrchestrationStatus,
@@ -1220,10 +1220,29 @@ async function claudeSessionFileAction(sessionId: string, action: 'archive' | 'd
   return result
 }
 
+// Subagent usage is only needed in the detail view, so it is parsed on demand and memoised on
+// the subagent files' names + size/mtime fingerprints.
+const claudeSubagentCache = new Map<string, { key: string; data: SubagentUsage[] }>()
+
+async function loadClaudeSubagents(sessionId: string): Promise<SubagentUsage[]> {
+  const transcript = claudeTranscriptPaths.get(sessionId)
+  if (!transcript) return []
+  const dir = path.join(transcript.replace(/\.jsonl$/, ''), 'subagents')
+  let names: string[] = []
+  try { names = (await fs.promises.readdir(dir)).sort() } catch { /* none */ }
+  const key = (await Promise.all(names.map(async (n) => `${n}=${await fileFingerprint(path.join(dir, n))}`))).join('|')
+  const cached = claudeSubagentCache.get(sessionId)
+  if (cached && cached.key === key) return cached.data
+  const data = names.length ? await parseClaudeSubagents(transcript, forEachLine) : []
+  claudeSubagentCache.set(sessionId, { key, data })
+  return data
+}
+
 async function scanClaudeSessions(): Promise<SessionData[]> {
   const transcripts = await listClaudeTranscripts()
   const live = new Set(transcripts.map((t) => t.id))
   for (const key of claudeParseCache.keys()) if (!live.has(key)) claudeParseCache.delete(key)
+  for (const key of claudeSubagentCache.keys()) if (!live.has(key)) claudeSubagentCache.delete(key)
   claudeTranscriptPaths.clear()
   for (const t of transcripts) claudeTranscriptPaths.set(t.id, t.file)
 
@@ -1283,6 +1302,8 @@ async function scanClaudeSessions(): Promise<SessionData[]> {
         peakTokens: parsed.peakTokens,
         peakUtilisation: util(parsed.peakTokens),
         contextWindow: window,
+        contextWindowEstimated: parsed.contextWindowEstimated,
+        cost: parsed.cost,
         initialTokens: parsed.initialTokens,
         initialUtilisation: parsed.initialTokens !== undefined ? util(parsed.initialTokens) : undefined,
         tokenLogPruned: false,
@@ -1334,6 +1355,8 @@ function toSummary(s: SessionData): SessionSummary {
     peakTokens: s.peakTokens,
     peakUtilisation: s.peakUtilisation,
     contextWindow: s.contextWindow,
+    contextWindowEstimated: s.contextWindowEstimated,
+    cost: s.cost,
     initialTokens: s.initialTokens,
     initialUtilisation: s.initialUtilisation,
     tokenLogPruned: s.tokenLogPruned,
@@ -1367,6 +1390,7 @@ ipcMain.handle('sessions:get-detail', async (_event, sessionId: string): Promise
     filesModified: session.filesModified,
     researchReports: session.researchReports,
     contextCost: session.contextCost,
+    subagents: session.source === 'claude' ? await loadClaudeSubagents(sessionId) : undefined,
   }
 })
 

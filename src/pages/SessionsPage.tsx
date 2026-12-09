@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo, memo } from 'react'
+import { Fragment, useState, useEffect, useRef, useMemo, memo } from 'react'
 import type { MouseEvent as ReactMouseEvent } from 'react'
 import type { SessionSummary, SessionDetail } from '../types/session'
 import TagInput from '../components/TagInput'
@@ -759,10 +759,11 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
                   const initUtil = selectedSession.initialUtilisation as number
                   const initTok = selectedSession.initialTokens
                   const win = selectedSession.contextWindow
+                  const est = selectedSession.contextWindowEstimated ? '~' : ''
                   return (
                     <div className={styles.tokenBarRow}>
                       <span className={styles.tokenBarRowLabel}>Initial</span>
-                      <div className={styles.tokenBar} title={`Initial: ${initUtil.toFixed(1)}%${initTok != null ? ` — ${initTok.toLocaleString()}${win ? ` / ${win.toLocaleString()}` : ''} tokens` : ''}`}>
+                      <div className={styles.tokenBar} title={`Initial: ${initUtil.toFixed(1)}%${initTok != null ? ` — ${initTok.toLocaleString()}${win ? ` / ${est}${win.toLocaleString()}` : ''} tokens` : ''}`}>
                         <div
                           className={styles.tokenBarFillCurrent}
                           style={{ width: `${Math.min(100, initUtil)}%` }}
@@ -776,7 +777,7 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
                 })()}
                 <div className={styles.tokenBarRow}>
                   <span className={styles.tokenBarRowLabel}>Peak</span>
-                  <div className={styles.tokenBar} title={`Peak: ${selectedSession.peakUtilisation.toFixed(1)}% — ${selectedSession.peakTokens.toLocaleString()}${selectedSession.contextWindow ? ` / ${selectedSession.contextWindow.toLocaleString()}` : ''} tokens`}>
+                  <div className={styles.tokenBar} title={`Peak: ${selectedSession.peakUtilisation.toFixed(1)}% — ${selectedSession.peakTokens.toLocaleString()}${selectedSession.contextWindow ? ` / ${selectedSession.contextWindowEstimated ? '~' : ''}${selectedSession.contextWindow.toLocaleString()}` : ''} tokens`}>
                     <div
                       className={styles.tokenBarFillPeak}
                       style={{ width: `${Math.min(100, selectedSession.peakUtilisation)}%` }}
@@ -787,6 +788,11 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
                   </div>
                 </div>
               </div>
+              {selectedSession.contextWindowEstimated && (
+                <div className={styles.tokenNote} style={{ marginTop: '6px', fontSize: 'calc(10 * var(--font-scale, 1) * 1px)' }}>
+                  Context window estimated from the model name ({selectedSession.contextWindow?.toLocaleString()} tokens).
+                </div>
+              )}
               {selectedSession.tokenStatsCached && (
                 <div className={styles.tokenNote} style={{ marginTop: '6px', fontSize: 'calc(10 * var(--font-scale, 1) * 1px)' }}>
                   From saved snapshot — Copilot's process log for this session has been pruned.
@@ -801,6 +807,69 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
               </div>
             </div>
           ) : null}
+
+          {/* Usage and cost (Claude sessions) */}
+          {selectedSession.cost && (() => {
+            const c = selectedSession.cost
+            const prompt = c.inputTokens + c.cacheReadTokens + c.cacheCreationTokens
+            const fmtUSD = (n: number) => `$${n < 0.01 && n > 0 ? n.toFixed(4) : n.toFixed(2)}`
+            return (
+              <div className={styles.section}>
+                <div className={styles.sectionTitle}>
+                  USAGE
+                  <span
+                    className={styles.infoTip}
+                    data-tip="Cost and line counts come from Claude Code's own tracking. Token totals cover the main conversation's API requests (subagents are listed separately)."
+                  > ⓘ</span>
+                </div>
+                <div className={styles.metaGrid}>
+                  {c.totalCostUSD !== undefined && (<>
+                    <span className={styles.metaKey}>COST</span>
+                    <span className={styles.metaVal}>{fmtUSD(c.totalCostUSD)}</span>
+                  </>)}
+                  <span className={styles.metaKey}>OUTPUT</span>
+                  <span className={styles.metaVal}>{c.outputTokens.toLocaleString()} tokens</span>
+                  {prompt > 0 && (<>
+                    <span className={styles.metaKey}>CACHE HIT</span>
+                    <span className={styles.metaVal}>{((c.cacheReadTokens / prompt) * 100).toFixed(1)}% of {prompt.toLocaleString()} input tokens</span>
+                  </>)}
+                  {c.apiDurationMs !== undefined && (<>
+                    <span className={styles.metaKey}>API TIME</span>
+                    <span className={styles.metaVal}>{(c.apiDurationMs / 1000).toFixed(1)}s</span>
+                  </>)}
+                  {c.linesAdded !== undefined && (<>
+                    <span className={styles.metaKey}>LINES</span>
+                    <span className={styles.metaVal}>+{c.linesAdded} / −{c.linesRemoved ?? 0}</span>
+                  </>)}
+                  {c.byModel.map((m) => (
+                    <Fragment key={m.model}>
+                      <span className={styles.metaKey}>{m.model}</span>
+                      <span className={styles.metaVal}>
+                        {m.costUSD !== undefined ? `${fmtUSD(m.costUSD)} · ` : ''}out {m.outputTokens.toLocaleString()}
+                      </span>
+                    </Fragment>
+                  ))}
+                </div>
+              </div>
+            )
+          })()}
+
+          {/* Subagents (Claude sessions) */}
+          {(sessionDetail?.subagents ?? []).length > 0 && (
+            <div className={styles.section}>
+              <div className={styles.sectionTitle}>SUBAGENTS ({sessionDetail!.subagents!.length})</div>
+              <div className={styles.metaGrid}>
+                {sessionDetail!.subagents!.map((a) => (
+                  <Fragment key={a.agentId}>
+                    <span className={styles.metaKey} title={a.agentId}>{a.type}</span>
+                    <span className={styles.metaVal} title={a.model}>
+                      {a.description ? `${a.description} · ` : ''}peak {a.peakTokens.toLocaleString()} · out {a.outputTokens.toLocaleString()} · tools {a.toolCalls}
+                    </span>
+                  </Fragment>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Context cost breakdown */}
           {sessionDetail?.contextCost && sessionDetail.contextCost.items.length > 0 && (

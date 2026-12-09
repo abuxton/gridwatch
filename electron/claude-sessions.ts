@@ -14,7 +14,7 @@
 import path from 'node:path'
 import os from 'node:os'
 import fs from 'node:fs'
-import type { TokenDataPoint, CompactionEvent } from '../src/types/session'
+import type { TokenDataPoint, CompactionEvent, ModelUsage, SessionCost, SubagentUsage } from '../src/types/session'
 
 export type ForEachLine = (file: string, onLine: (line: string) => void) => Promise<boolean>
 
@@ -36,7 +36,13 @@ export interface ParsedClaudeSession {
   peakTokens: number
   initialTokens?: number
   contextWindow?: number
+  contextWindowEstimated: boolean
   model?: string
+  /** Every model that answered in the main thread, in first-use order. */
+  models: string[]
+  cost: SessionCost
+  /** Number of tool_use blocks issued. */
+  toolCalls: number
 }
 
 export function claudeConfigDir(): string {
@@ -77,10 +83,38 @@ export async function listClaudeTranscripts(projectsDir = claudeProjectsDir()): 
   return out
 }
 
-// Claude models default to a 200K window; 1M-context variants are not distinguishable by
-// the model id recorded in the transcript, so occupancy above 200K implies the larger window.
-const DEFAULT_WINDOW = 200_000
-const LARGE_WINDOW = 1_000_000
+// Context windows by model family (Claude model table, checked 2026-12-09). Transcripts never
+// record the window itself, so it is inferred from the model id. Order matters: the first
+// matching rule wins.
+const WINDOW_1M = 1_000_000
+const WINDOW_200K = 200_000
+const CONTEXT_WINDOW_RULES: [RegExp, number][] = [
+  [/^claude-(fable|mythos)-/, WINDOW_1M],
+  [/^claude-opus-(5|4-[678])\b/, WINDOW_1M],
+  [/^claude-sonnet-(5|4-6)\b/, WINDOW_1M],
+  [/^claude-haiku-5\b/, WINDOW_1M],
+  [/^claude-(opus|sonnet|haiku)-4\b/, WINDOW_200K],
+  [/^claude-3/, WINDOW_200K],
+]
+
+/** Context window for a known Claude model id, or undefined if the id isn't recognised. */
+export function claudeContextWindow(model: string): number | undefined {
+  // Tolerate provider prefixes (e.g. Bedrock "us.anthropic.") and "@version" suffixes.
+  const id = model.toLowerCase().replace(/^(?:[a-z]+\.)?anthropic\./, '').split('@')[0]
+  return CONTEXT_WINDOW_RULES.find(([re]) => re.test(id))?.[1]
+}
+
+/**
+ * Window for a session that used these models. Uses the largest known window; falls back to
+ * 200K (or 1M if the peak didn't fit) and marks the result as estimated when no model is
+ * recognised or the observed peak exceeds the table value.
+ */
+export function windowForModels(models: string[], peak: number): { window: number; estimated: boolean } {
+  const known = models.map(claudeContextWindow).filter((w): w is number => w !== undefined)
+  const best = known.length ? Math.max(...known) : undefined
+  if (best !== undefined && peak <= best) return { window: best, estimated: false }
+  return { window: peak > WINDOW_200K ? WINDOW_1M : WINDOW_200K, estimated: true }
+}
 
 // Keep IPC payloads small: long sessions can have thousands of API requests.
 const MAX_HISTORY_POINTS = 400
@@ -144,7 +178,43 @@ const AGENT_TOOLS = new Set(['Agent', 'Task'])
 
 // Only these top-level line types are parsed; everything else is skipped before JSON.parse
 // (api-request-blob and similar lines can be very large).
-const INTERESTING = ['"type":"user"', '"type":"assistant"', '"type":"system"', '"type":"ai-title"', '"type":"custom-title"', '"type":"last-prompt"', '"type":"summary"']
+const INTERESTING = ['"type":"cost-state"', '"type":"user"', '"type":"assistant"', '"type":"system"', '"type":"ai-title"', '"type":"custom-title"', '"type":"last-prompt"', '"type":"summary"']
+
+const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
+
+/**
+ * Token sums always come from the main thread's per-request usage. Cost, durations, lines and
+ * the per-model breakdown come from Claude Code's last cost-state entry when there is one
+ * (it also covers background calls such as title generation).
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function buildCost(perRequest: Map<string, ModelUsage>, costState: any): SessionCost {
+  const sum = (k: keyof Omit<ModelUsage, 'model' | 'costUSD'>) => [...perRequest.values()].reduce((t, m) => t + m[k], 0)
+  let byModel: ModelUsage[] = [...perRequest.values()]
+  const mu = costState?.modelUsage
+  if (mu && typeof mu === 'object') {
+    byModel = Object.entries(mu as Record<string, Record<string, unknown>>).map(([model, u]) => ({
+      model,
+      costUSD: num(u?.costUSD),
+      inputTokens: num(u?.inputTokens) ?? 0,
+      outputTokens: num(u?.outputTokens) ?? 0,
+      cacheReadTokens: num(u?.cacheReadInputTokens) ?? 0,
+      cacheCreationTokens: num(u?.cacheCreationInputTokens) ?? 0,
+    }))
+  }
+  byModel.sort((a, b) => (b.costUSD ?? 0) - (a.costUSD ?? 0) || b.outputTokens - a.outputTokens)
+  return {
+    totalCostUSD: num(costState?.totalCostUSD),
+    apiDurationMs: num(costState?.totalAPIDuration),
+    linesAdded: num(costState?.totalLinesAdded),
+    linesRemoved: num(costState?.totalLinesRemoved),
+    inputTokens: sum('inputTokens'),
+    outputTokens: sum('outputTokens'),
+    cacheReadTokens: sum('cacheReadTokens'),
+    cacheCreationTokens: sum('cacheCreationTokens'),
+    byModel,
+  }
+}
 
 /**
  * Parse one transcript in a single streaming pass. Returns null if the read failed part-way
@@ -155,7 +225,11 @@ export async function parseClaudeTranscript(
   file: string,
   id: string,
   forEachLine: ForEachLine,
+  opts: { includeSidechain?: boolean } = {},
 ): Promise<ParsedClaudeSession | null> {
+  // Subagent transcripts mark every line as sidechain; the main transcript's sidechain lines
+  // belong to subagents and are excluded.
+  const skipSidechain = !opts.includeSidechain
   const s: ParsedClaudeSession = {
     id,
     cwd: '',
@@ -166,7 +240,15 @@ export async function parseClaudeTranscript(
     tokenHistory: [],
     compactions: [],
     peakTokens: 0,
+    contextWindowEstimated: false,
+    models: [],
+    cost: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, byModel: [] },
+    toolCalls: 0,
   }
+  const usageByModel = new Map<string, ModelUsage>()
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let lastCostState: any
+  const models = new Set<string>()
   const tools = new Set<string>()
   const agents = new Set<string>()
   const files = new Set<string>()
@@ -207,6 +289,9 @@ export async function parseClaudeTranscript(
       case 'summary':
         if (typeof e.summary === 'string' && e.summary.trim()) legacySummary = e.summary.trim()
         return
+      case 'cost-state':
+        lastCostState = e // written after each turn; the last one is the session total
+        return
       case 'last-prompt':
         if (typeof e.lastPrompt === 'string') {
           const t = normaliseUserText(e.lastPrompt)
@@ -227,7 +312,7 @@ export async function parseClaudeTranscript(
         }
         return
       case 'user': {
-        if (e.isSidechain) return
+        if (e.isSidechain && skipSidechain) return
         const content = e.message?.content
         if (e.isCompactSummary) {
           if (awaitingCompactSummary && typeof content === 'string') {
@@ -246,12 +331,13 @@ export async function parseClaudeTranscript(
         return
       }
       case 'assistant': {
-        if (e.isSidechain) return
+        if (e.isSidechain && skipSidechain) return
         const m = e.message
         if (!m || typeof m !== 'object') return
         const model = typeof m.model === 'string' && m.model !== '<synthetic>' ? m.model : undefined
         if (model) {
           s.model = model
+          models.add(model)
           for (const um of awaitingModel) um.model = model
           awaitingModel = []
         }
@@ -259,6 +345,7 @@ export async function parseClaudeTranscript(
           for (const b of m.content) {
             if (!b || b.type !== 'tool_use' || typeof b.name !== 'string') continue
             tools.add(b.name)
+            s.toolCalls++
             const input = b.input && typeof b.input === 'object' ? b.input : {}
             if (AGENT_TOOLS.has(b.name)) agents.add(typeof input.subagent_type === 'string' ? input.subagent_type : 'general-purpose')
             if (FILE_EDIT_TOOLS.has(b.name)) {
@@ -274,6 +361,12 @@ export async function parseClaudeTranscript(
           if (mid) seenMessageIds.add(mid)
           const n = (k: string): number => (typeof u[k] === 'number' ? u[k] : 0)
           const tokens = n('input_tokens') + n('cache_read_input_tokens') + n('cache_creation_input_tokens')
+          let mu = usageByModel.get(model)
+          if (!mu) usageByModel.set(model, (mu = { model, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0 }))
+          mu.inputTokens += n('input_tokens')
+          mu.outputTokens += n('output_tokens')
+          mu.cacheReadTokens += n('cache_read_input_tokens')
+          mu.cacheCreationTokens += n('cache_creation_input_tokens')
           if (tokens > 0) rawHistory.push({ timestamp: ts || '', tokens, utilisation: 0 })
         }
         return
@@ -285,14 +378,17 @@ export async function parseClaudeTranscript(
   s.title = customTitle || aiTitle || legacySummary
   s.toolsUsed = Array.from(tools)
   s.agentTypes = Array.from(agents)
+  s.models = Array.from(models)
+  s.cost = buildCost(usageByModel, lastCostState)
   s.filesModified = Array.from(files)
 
   rawHistory.sort((a, b) => a.timestamp.localeCompare(b.timestamp))
   s.peakTokens = rawHistory.reduce((mx, p) => Math.max(mx, p.tokens), 0)
   s.initialTokens = rawHistory[0]?.tokens
   if (s.peakTokens > 0) {
-    s.contextWindow = s.peakTokens > DEFAULT_WINDOW ? LARGE_WINDOW : DEFAULT_WINDOW
-    const w = s.contextWindow
+    const { window: w, estimated } = windowForModels([...models], s.peakTokens)
+    s.contextWindow = w
+    s.contextWindowEstimated = estimated
     for (const p of rawHistory) p.utilisation = (p.tokens / w) * 100
     for (const c of s.compactions) c.triggerUtilisation = (c.triggerUtilisation / w) * 100
   } else {
@@ -300,4 +396,40 @@ export async function parseClaudeTranscript(
   }
   s.tokenHistory = downsample(rawHistory)
   return s
+}
+
+/**
+ * Parse the subagent transcripts of a session: `<transcript without .jsonl>/subagents/agent-*.jsonl`,
+ * each optionally described by a sibling `agent-*.meta.json`. Largest output first.
+ */
+export async function parseClaudeSubagents(transcriptFile: string, forEachLine: ForEachLine): Promise<SubagentUsage[]> {
+  const dir = path.join(transcriptFile.replace(/\.jsonl$/, ''), 'subagents')
+  let names: string[]
+  try {
+    names = (await fs.promises.readdir(dir)).filter((f) => /^agent-.+\.jsonl$/.test(f))
+  } catch {
+    return []
+  }
+  const out: SubagentUsage[] = []
+  for (const name of names) {
+    const agentId = name.slice('agent-'.length, -'.jsonl'.length)
+    const parsed = await parseClaudeTranscript(path.join(dir, name), agentId, forEachLine, { includeSidechain: true })
+    if (!parsed) continue
+    let meta: Record<string, unknown> = {}
+    try {
+      const raw = JSON.parse(await fs.promises.readFile(path.join(dir, `agent-${agentId}.meta.json`), 'utf-8'))
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) meta = raw
+    } catch { /* missing or corrupt meta */ }
+    out.push({
+      agentId,
+      type: typeof meta.agentType === 'string' && meta.agentType ? meta.agentType : 'unknown',
+      description: typeof meta.description === 'string' ? meta.description : undefined,
+      model: parsed.model,
+      peakTokens: parsed.peakTokens,
+      outputTokens: parsed.cost.outputTokens,
+      toolCalls: parsed.toolCalls,
+      costUSD: parsed.cost.totalCostUSD,
+    })
+  }
+  return out.sort((a, b) => b.outputTokens - a.outputTokens)
 }
