@@ -3,6 +3,7 @@
 // Claude transcripts are never written to, so this lives in GridWatch's app-data folder as
 // <baseDir>/<sessionId>.json. No Electron imports, so it can be unit-tested.
 
+import fs from 'node:fs'
 import path from 'node:path'
 
 export interface ClaudeMeta {
@@ -28,4 +29,33 @@ export function parseClaudeMeta(raw: unknown): ClaudeMeta {
   }
   if (title) meta.title = title
   return meta
+}
+
+const META_FILE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.json$/i
+
+/** GridWatch's own metadata files are exactly <session uuid>.json. */
+export function isClaudeMetaFileName(name: string): boolean {
+  return META_FILE.test(name)
+}
+
+async function metaFiles(dir: string): Promise<string[]> {
+  let entries: fs.Dirent[]
+  try { entries = await fs.promises.readdir(dir, { withFileTypes: true }) } catch { return [] }
+  return entries.filter((e) => e.isFile() && isClaudeMetaFileName(e.name)).map((e) => path.join(dir, e.name))
+}
+
+export async function countClaudeMetaFiles(dir: string): Promise<number> {
+  return (await metaFiles(dir)).length
+}
+
+/** Remove GridWatch's Claude metadata files; anything else in the folder is left alone. */
+export async function clearClaudeMetaFiles(dir: string): Promise<{ removed: number }> {
+  let removed = 0
+  for (const f of await metaFiles(dir)) {
+    try {
+      await fs.promises.rm(f)
+      removed++
+    } catch { /* already gone */ }
+  }
+  return { removed }
 }

@@ -97,6 +97,19 @@ function SettingsPage({ settings, onChange, onSessionsChanged }: Props) {
   const [claude, setClaude] = useState<ClaudeSettingsInfo | null>(null)
   const [claudeError, setClaudeError] = useState<string | null>(null)
   const [claudeBusy, setClaudeBusy] = useState(false)
+  const [confirmClearMeta, setConfirmClearMeta] = useState(false)
+  const [metaMessage, setMetaMessage] = useState<string | null>(null)
+
+  const clearClaudeMeta = async () => {
+    setConfirmClearMeta(false)
+    const r = await window.gridwatchAPI.clearClaudeMeta()
+    if (!r.ok) setClaudeError(r.error ?? 'Could not clear Claude metadata')
+    else {
+      setMetaMessage(`Cleared metadata for ${r.removed ?? 0} session${r.removed === 1 ? '' : 's'}.`)
+      loadClaude()
+      onSessionsChanged?.()
+    }
+  }
 
   const loadClaude = useCallback(() => {
     window.gridwatchAPI.getClaudeSettings().then(setClaude).catch(() => {})
@@ -511,6 +524,35 @@ function SettingsPage({ settings, onChange, onSessionsChanged }: Props) {
             <br />
             PERMISSION MODE · {claude.permissionMode ?? 'not set (Claude Code default)'}
           </div>
+
+          <div className={styles.description} style={{ marginTop: 12 }}>
+            GRIDWATCH METADATA · tags, notes, pins and titles you add to Claude sessions. Stored by GridWatch, not Claude Code, and not affected by RESET.
+          </div>
+          <div className={styles.dirList}>
+            <div className={styles.dirRow}>
+              <span className={styles.dirPath} title={claude.metaDir}>{claude.metaDir}</span>
+            </div>
+          </div>
+          <div className={styles.description}>
+            {claude.metaCount} session{claude.metaCount === 1 ? '' : 's'} with metadata{metaMessage ? ` · ${metaMessage}` : ''}
+          </div>
+          <button
+            className={styles.dirAddBtn}
+            onClick={() => void window.gridwatchAPI.openItemFolder('claude-meta', '').catch(() => {})}
+          >REVEAL</button>
+          {!confirmClearMeta ? (
+            <button
+              className={styles.dirAddBtn}
+              onClick={() => { setConfirmClearMeta(true); setMetaMessage(null) }}
+              disabled={claude.metaCount === 0}
+            >CLEAR CLAUDE METADATA…</button>
+          ) : (
+            <div className={styles.dirError}>
+              Delete GridWatch's tags, notes, pins and titles for {claude.metaCount} Claude session{claude.metaCount === 1 ? '' : 's'}? Claude Code's own files are not touched.
+              <button className={styles.dirAddBtn} onClick={() => void clearClaudeMeta()}>CLEAR</button>
+              <button className={styles.dirAddBtn} onClick={() => setConfirmClearMeta(false)}>CANCEL</button>
+            </div>
+          )}
 
           <div className={styles.description} style={{ marginTop: 12 }}>
             ADDITIONAL DIRECTORIES · read-only; manage them in Claude Code with /permissions

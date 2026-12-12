@@ -75,6 +75,7 @@ contextBridge.exposeInMainWorld('gridwatchAPI', {
   getClaudeSkillFile: (id: string, rel: string) => ipcRenderer.invoke('claude:get-skill-file', id, rel),
   getClaudeAgentFile: (id: string) => ipcRenderer.invoke('claude:get-agent-file', id),
   setClaudeDir: (dir: string | null) => ipcRenderer.invoke('claude:set-dir', dir),
+  clearClaudeMeta: () => ipcRenderer.invoke('claude:clear-meta'),
 
   // MCP
   getMcpServers: () => ipcRenderer.invoke('mcp:get-servers'),

@@ -10,6 +10,24 @@
 
 ---
 
+## Status (2026-12-12)
+
+| Set | Issues | State |
+|---|---|---|
+| F0 Parser tests | #9, #17 | Done (#18, #19) |
+| F1 Usage and cost | #3, #4, #7 | Done (#22) |
+| F2 Session actions | #1, #2, #11 | Done (#23) |
+| F3 Source-aware pages | #5 | Done (#24) |
+| F4 Transfer from Claude | #8 | Done (#25) |
+| F5 Claude config surfaces | #12, #13, #14, #15, #26 | Done (#33, #34; #26 decided the F7 settings) |
+| F7 Claude settings | #27 done (#32); #30, #31 in progress; then #28, #20, #29 | Open |
+| F6 Whimsy | #21 | Open, after F7 |
+
+Added after this roadmap was written:
+- **F7 Claude settings**, which came out of the #26 review.
+- **F6 Whimsy (#21)**, a nice-to-have.
+- **#20**, moving `safeStorage` to the async API, has a deadline: it must land before Electron 46. It's in F7 because #29 depends on it.
+
 ## Issue review
 
 All nine issues were checked for overlap and size. Three need restructuring:

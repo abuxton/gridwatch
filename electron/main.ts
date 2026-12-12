@@ -15,7 +15,7 @@ import type { LspServerData } from '../src/types/lsp'
 import type { AllowedDirectory } from '../src/types/dirs'
 import type { AutoTagRule } from '../src/types/autotag'
 import type { OrchestrationConfig, OrchestrationStatus } from '../src/types/skill'
-import { claudeMetaFile, parseClaudeMeta } from './claude-meta'
+import { claudeMetaFile, clearClaudeMetaFiles, countClaudeMetaFiles, parseClaudeMeta } from './claude-meta'
 import { isRevealAllowed } from './reveal-policy'
 import { claudeTransferContext } from './claude-context'
 import { parseGridwatchClaudeSettings, readClaudeCodeSettings, validateClaudeDir } from './claude-settings'
@@ -1266,6 +1266,19 @@ ipcMain.handle('claude:get-settings', async (): Promise<ClaudeSettingsInfo> => {
     model: settings.model,
     permissionMode: settings.permissionMode,
     additionalDirectories: await Promise.all(settings.additionalDirectories.map(async (p) => ({ path: p, exists: await exists(p) }))),
+    metaDir: claudeMetaDir(),
+    metaCount: await countClaudeMetaFiles(claudeMetaDir()),
+  }
+})
+
+// Clears only GridWatch's own <uuid>.json files in claude-meta/; never Claude Code's files.
+ipcMain.handle('claude:clear-meta', async (): Promise<{ ok: boolean; removed?: number; error?: string }> => {
+  try {
+    const { removed } = await clearClaudeMetaFiles(claudeMetaDir())
+    invalidateSessionsCache()
+    return { ok: true, removed }
+  } catch (err) {
+    return { ok: false, error: (err as Error).message }
   }
 })
 
@@ -1929,6 +1942,13 @@ ipcMain.handle('app:show-in-folder', async (_e, filePath: string) => {
 })
 
 ipcMain.handle('app:open-item-folder', async (_e, type: string, name: string) => {
+  if (type === 'claude-meta') {
+    const dir = claudeMetaDir()
+    await fs.promises.mkdir(dir, { recursive: true })
+    const err = await shell.openPath(dir)
+    if (err) throw new Error(err)
+    return
+  }
   if (type === 'claude-session') {
     // Reveal the read-only transcript; only paths discovered by the last scan are allowed.
     const transcript = claudeTranscriptPaths.get(name)
