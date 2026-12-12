@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { claudeContextFiles, claudePluginRoots, listClaudeAgents, parseAgentFrontmatter } from './claude-config'
+import { claudeContextFiles, claudePluginRoots, listClaudeAgents, listClaudeSkills, parseAgentFrontmatter, resolveSkillFile } from './claude-config'
 
 let tmp: string
 const put = (rel: string, content: string) => {
@@ -145,5 +145,66 @@ describe('listClaudeAgents', () => {
         'agents', a.fileName,
       ))
     }
+  })
+})
+
+describe('listClaudeSkills', () => {
+  it('lists user, project and plugin skills with files and token estimates', async () => {
+    put('claude/skills/drawing/SKILL.md', '---\nname: drawing\ndescription: Draws things\n---\n' + 'x'.repeat(400))
+    put('claude/skills/drawing/references/tips.md', 'tips')
+    put('claude/skills/.hidden/SKILL.md', 'hidden')
+    put('claude/skills/no-skill-file/README.md', 'not a skill')
+    put('repo/.claude/skills/deploy/SKILL.md', 'Deploy steps without frontmatter')
+    put('plug/skills/planning/SKILL.md', '---\ndescription: Plans work\n---\n')
+
+    const skills = await listClaudeSkills({
+      claudeDir: path.join(tmp, 'claude'),
+      projectRoots: [path.join(tmp, 'repo')],
+      plugins: [{ name: 'superpowers', root: path.join(tmp, 'plug') }],
+    })
+    expect(skills.map((k) => [k.scope, k.name, k.description, k.pluginName])).toEqual([
+      ['user', 'drawing', 'Draws things', undefined],
+      ['project', 'deploy', '', undefined],
+      ['plugin', 'planning', 'Plans work', 'superpowers'],
+    ])
+    expect(skills[0].files.map((f) => f.name)).toEqual(['SKILL.md', path.join('references', 'tips.md')])
+    expect(skills[0].estimatedTokens).toBe(Math.round(skills[0].files[0].size / 4))
+    expect(skills[1].projectRoot).toBe(path.join(tmp, 'repo'))
+    expect(skills[0].dirPath).toBe(path.join(tmp, 'claude/skills/drawing'))
+    expect(new Set(skills.map((k) => k.id)).size).toBe(3)
+  })
+
+  it('follows symlinked skill folders', async () => {
+    put('shared/skills/act/SKILL.md', '---\nname: act\ndescription: Runs actions\n---\n')
+    fs.mkdirSync(path.join(tmp, 'claude/skills'), { recursive: true })
+    fs.symlinkSync(path.join(tmp, 'shared/skills/act'), path.join(tmp, 'claude/skills/act'))
+    const skills = await listClaudeSkills({ claudeDir: path.join(tmp, 'claude'), projectRoots: [], plugins: [] })
+    expect(skills.map((k) => [k.scope, k.name, k.files.map((f) => f.name)])).toEqual([['user', 'act', ['SKILL.md']]])
+  })
+
+  it('lists skills synced from claude.ai under skills/synced/<org>/, skipping dot-folders', async () => {
+    put('claude/skills/synced/org-1/deep-research/SKILL.md', '---\nname: deep-research\n---\n')
+    put('claude/skills/synced/.bucket-org-1/stale/SKILL.md', 'stale copy')
+    const skills = await listClaudeSkills({ claudeDir: path.join(tmp, 'claude'), projectRoots: [], plugins: [] })
+    expect(skills.map((k) => [k.scope, k.name])).toEqual([['synced', 'deep-research']])
+  })
+
+  it('lists at most 50 files per skill', async () => {
+    put('claude/skills/big/SKILL.md', 'big')
+    for (let i = 0; i < 60; i++) put(`claude/skills/big/f${String(i).padStart(2, '0')}.md`, 'x')
+    const [big] = await listClaudeSkills({ claudeDir: path.join(tmp, 'claude'), projectRoots: [], plugins: [] })
+    expect(big.files).toHaveLength(50)
+    expect(big.files[0].name).toBe('SKILL.md')
+  })
+})
+
+describe('resolveSkillFile', () => {
+  const dir = '/skills/drawing'
+  const files = [{ name: 'SKILL.md' }, { name: path.join('references', 'tips.md') }]
+  it('resolves a listed file', () => {
+    expect(resolveSkillFile(dir, files, path.join('references', 'tips.md'))).toBe(path.join(dir, 'references', 'tips.md'))
+  })
+  it.each([['../secret'], ['/etc/passwd'], ['other.md'], [42], ['references/../../x']])('rejects %j', (rel) => {
+    expect(resolveSkillFile(dir, files, rel)).toBeNull()
   })
 })

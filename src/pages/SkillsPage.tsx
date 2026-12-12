@@ -1,7 +1,9 @@
 import { useState, useEffect, useRef, useCallback, useMemo, memo } from 'react'
+import SourcePageSwitch from '../components/SourcePageSwitch'
+import ClaudeSkillsView from '../components/ClaudeSkillsView'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
-import type { SkillData } from '../types/skill'
+import type { ClaudeSkillDef, SkillData } from '../types/skill'
 import type { CustomAgentData } from '../types/agent'
 import TagInput from '../components/TagInput'
 import RelationPicker from '../components/RelationPicker'
@@ -937,4 +939,21 @@ function SkillsPage({ refreshKey, onNavigateToAgent, focusSkill, onFocusHandled 
   )
 }
 
-export default memo(SkillsPage)
+type SkillsPageProps = Parameters<typeof SkillsPage>[0]
+
+/** Skills page with a COPILOT / CLAUDE switch; the Copilot view above is unchanged. */
+function SkillsPageWithClaude(props: SkillsPageProps) {
+  const [claudeSkills, setClaudeSkills] = useState<ClaudeSkillDef[]>([])
+  useEffect(() => {
+    window.gridwatchAPI.getClaudeSkills().then(setClaudeSkills).catch(() => setClaudeSkills([]))
+  }, [props.refreshKey])
+  return (
+    <SourcePageSwitch
+      claudeCount={claudeSkills.length}
+      copilot={<SkillsPage {...props} />}
+      claude={<ClaudeSkillsView skills={claudeSkills} />}
+    />
+  )
+}
+
+export default memo(SkillsPageWithClaude)

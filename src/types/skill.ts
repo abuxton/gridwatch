@@ -47,3 +47,19 @@ export interface SkillData {
   /** Computed at load: relationship between the config and the SKILL.md managed block. */
   orchestrationStatus?: OrchestrationStatus;
 }
+
+/** A Claude Code skill (user, project or plugin). Read-only in GridWatch. */
+export interface ClaudeSkillDef {
+  /** Opaque id; the main process maps it to the skill folder. */
+  id: string;
+  name: string;
+  description: string;
+  /** synced = skills synced from claude.ai (<claude dir>/skills/synced/<org>/). */
+  scope: 'user' | 'synced' | 'project' | 'plugin';
+  pluginName?: string;
+  projectRoot?: string;
+  /** Paths relative to the skill folder; SKILL.md first. At most 50. */
+  files: { name: string; size: number }[];
+  estimatedTokens: number;
+  modifiedAt: string;
+}

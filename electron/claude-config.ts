@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { ClaudeAgentDef } from '../src/types/agent'
+import type { ClaudeSkillDef } from '../src/types/skill'
 
 async function readNonEmpty(p: string): Promise<string | null> {
   try {
@@ -198,4 +199,99 @@ export async function listClaudeAgents(opts: {
     }
   }
   return out
+}
+
+// ── Skills ────────────────────────────────────────────────────────────────────
+
+const MAX_SKILL_FILES = 50
+
+/** Files under a skill folder (relative paths, dot-entries skipped), SKILL.md first, capped. */
+async function skillFiles(dir: string): Promise<{ name: string; size: number }[]> {
+  const found: { name: string; size: number }[] = []
+  const walk = async (rel: string): Promise<void> => {
+    let entries: fs.Dirent[]
+    try { entries = await fs.promises.readdir(path.join(dir, rel), { withFileTypes: true }) } catch { return }
+    for (const e of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      if (e.name.startsWith('.') || found.length > MAX_SKILL_FILES * 4) continue
+      const childRel = rel ? path.join(rel, e.name) : e.name
+      // stat (not the Dirent) so symlinked files and folders are followed.
+      let st: fs.Stats
+      try { st = await fs.promises.stat(path.join(dir, childRel)) } catch { continue }
+      if (st.isDirectory()) await walk(childRel)
+      else if (st.isFile()) found.push({ name: childRel, size: st.size })
+    }
+  }
+  await walk('')
+  found.sort((a, b) => (a.name === 'SKILL.md' ? -1 : b.name === 'SKILL.md' ? 1 : a.name.localeCompare(b.name)))
+  return found.slice(0, MAX_SKILL_FILES)
+}
+
+/** Skills from the user folder, each project's .claude/skills, and each plugin's skills/. */
+export async function listClaudeSkills(opts: {
+  claudeDir: string
+  projectRoots: string[]
+  plugins: { name: string; root: string }[]
+}): Promise<(ClaudeSkillDef & { dirPath: string })[]> {
+  const sources: { dir: string; scope: ClaudeSkillDef['scope']; pluginName?: string; projectRoot?: string }[] = [
+    { dir: path.join(opts.claudeDir, 'skills'), scope: 'user' },
+  ]
+  const seenRoots = new Set<string>()
+  for (const r of opts.projectRoots) {
+    const root = path.resolve(r)
+    if (seenRoots.has(root)) continue
+    seenRoots.add(root)
+    sources.push({ dir: path.join(root, '.claude', 'skills'), scope: 'project', projectRoot: root })
+  }
+  for (const p of opts.plugins) sources.push({ dir: path.join(p.root, 'skills'), scope: 'plugin', pluginName: p.name })
+  // Skills synced from claude.ai live one level down: skills/synced/<org>/<skill>/.
+  const syncedRoot = path.join(opts.claudeDir, 'skills', 'synced')
+  let syncedOrgs: string[] = []
+  try { syncedOrgs = (await fs.promises.readdir(syncedRoot)).filter((n) => !n.startsWith('.')).sort() } catch { /* none */ }
+  sources.splice(1, 0, ...syncedOrgs.map((org) => ({ dir: path.join(syncedRoot, org), scope: 'synced' as const })))
+
+  const out: (ClaudeSkillDef & { dirPath: string })[] = []
+  const seenDirs = new Set<string>()
+  for (const src of sources) {
+    let entries: fs.Dirent[]
+    try { entries = await fs.promises.readdir(src.dir, { withFileTypes: true }) } catch { continue }
+    for (const e of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      const dirPath = path.join(src.dir, e.name)
+      // isDir follows symlinks: user skills are often links into a shared skills folder.
+      if (e.name.startsWith('.') || !(await isDir(dirPath))) continue
+      if (seenDirs.has(dirPath)) continue
+      seenDirs.add(dirPath)
+      const skillMd = path.join(dirPath, 'SKILL.md')
+      let content: string
+      let mtimeMs: number
+      try {
+        content = await fs.promises.readFile(skillMd, 'utf-8')
+        mtimeMs = (await fs.promises.stat(skillMd)).mtimeMs
+      } catch {
+        continue // a folder without SKILL.md isn't a skill
+      }
+      const { name, description } = parseAgentFrontmatter(content, e.name)
+      out.push({
+        id: createHash('sha1').update(dirPath).digest('hex').slice(0, 16),
+        name,
+        description,
+        scope: src.scope,
+        pluginName: src.pluginName,
+        projectRoot: src.projectRoot,
+        files: await skillFiles(dirPath),
+        estimatedTokens: Math.round(content.length / 4),
+        modifiedAt: new Date(mtimeMs).toISOString(),
+        dirPath,
+      })
+    }
+  }
+  return out
+}
+
+/** Absolute path of a listed skill file, or null for anything not in the listing. */
+export function resolveSkillFile(dirPath: string, files: { name: string }[], rel: unknown): string | null {
+  if (typeof rel !== 'string' || path.isAbsolute(rel)) return null
+  if (!files.some((f) => f.name === rel)) return null
+  const full = path.resolve(dirPath, rel)
+  const back = path.relative(dirPath, full)
+  return back.startsWith('..') || path.isAbsolute(back) ? null : full
 }

@@ -8,7 +8,7 @@ import readline from 'node:readline'
 import https from 'node:https'
 import { randomUUID, createHash } from 'node:crypto'
 import type { ClaudeSettingsInfo, SessionData, SessionSummary, SessionDetail, SubagentUsage, TransferContext, TokenDataPoint, RewindSnapshot, CompactionEvent, ContextCostItem } from '../src/types/session'
-import type { SkillData, SkillFile } from '../src/types/skill'
+import type { ClaudeSkillDef, SkillData, SkillFile } from '../src/types/skill'
 import type { ClaudeAgentDef, CustomAgentData } from '../src/types/agent'
 import type { McpServerData, McpEnvVar, McpTool } from '../src/types/mcp'
 import type { LspServerData } from '../src/types/lsp'
@@ -19,7 +19,7 @@ import { claudeMetaFile, parseClaudeMeta } from './claude-meta'
 import { isRevealAllowed } from './reveal-policy'
 import { claudeTransferContext } from './claude-context'
 import { parseGridwatchClaudeSettings, readClaudeCodeSettings, validateClaudeDir } from './claude-settings'
-import { claudeContextFiles, claudePluginRoots, listClaudeAgents } from './claude-config'
+import { claudeContextFiles, claudePluginRoots, listClaudeAgents, listClaudeSkills, resolveSkillFile } from './claude-config'
 import { archiveClaudeSession, deleteClaudeSession, isPidAlive, liveClaudeSessionIds } from './claude-session-files'
 import { claudeConfigDir, claudeConfigDirSource, setClaudeConfigDirOverride, claudeProjectsDir, listClaudeTranscripts, parseClaudeSubagents, parseClaudeTranscript, type ParsedClaudeSession } from './claude-sessions'
 import {
@@ -1299,11 +1299,7 @@ const claudeAgentFiles = new Map<string, string>()
 ipcMain.handle('claude:get-agents', async (): Promise<ClaudeAgentDef[]> => {
   try {
     const claudeDir = claudeConfigDir()
-    const projectRoots = (await loadAllSessions())
-      .filter((s) => s.source === 'claude')
-      .map((s) => s.gitRoot || s.cwd)
-      .filter((r): r is string => !!r)
-    const agents = await listClaudeAgents({ claudeDir, projectRoots, plugins: await claudePluginRoots(claudeDir) })
+    const agents = await listClaudeAgents({ claudeDir, projectRoots: await claudeProjectRoots(), plugins: await claudePluginRoots(claudeDir) })
     claudeAgentFiles.clear()
     return agents.map(({ filePath, ...def }) => {
       claudeAgentFiles.set(def.id, filePath)
@@ -1316,6 +1312,37 @@ ipcMain.handle('claude:get-agents', async (): Promise<ClaudeAgentDef[]> => {
 
 ipcMain.handle('claude:get-agent-file', async (_e, id: unknown): Promise<string | null> => {
   const file = typeof id === 'string' ? claudeAgentFiles.get(id) : undefined
+  return file ? readTextMaybe(file) : null
+})
+
+/** Project roots of every scanned Claude session (for project-level agents, skills, MCP). */
+async function claudeProjectRoots(): Promise<string[]> {
+  return (await loadAllSessions())
+    .filter((s) => s.source === 'claude')
+    .map((s) => s.gitRoot || s.cwd)
+    .filter((r): r is string => !!r)
+}
+
+// ── IPC: Claude Code skills (read-only) ───────────────────────────────────────
+const claudeSkillDirs = new Map<string, { dirPath: string; files: { name: string }[] }>()
+
+ipcMain.handle('claude:get-skills', async (): Promise<ClaudeSkillDef[]> => {
+  try {
+    const claudeDir = claudeConfigDir()
+    const skills = await listClaudeSkills({ claudeDir, projectRoots: await claudeProjectRoots(), plugins: await claudePluginRoots(claudeDir) })
+    claudeSkillDirs.clear()
+    return skills.map(({ dirPath, ...def }) => {
+      claudeSkillDirs.set(def.id, { dirPath, files: def.files })
+      return def
+    })
+  } catch {
+    return []
+  }
+})
+
+ipcMain.handle('claude:get-skill-file', async (_e, id: unknown, rel: unknown): Promise<string | null> => {
+  const skill = typeof id === 'string' ? claudeSkillDirs.get(id) : undefined
+  const file = skill ? resolveSkillFile(skill.dirPath, skill.files, rel) : null
   return file ? readTextMaybe(file) : null
 })
 
