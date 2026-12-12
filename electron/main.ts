@@ -9,7 +9,7 @@ import https from 'node:https'
 import { randomUUID, createHash } from 'node:crypto'
 import type { ClaudeSettingsInfo, SessionData, SessionSummary, SessionDetail, SubagentUsage, TransferContext, TokenDataPoint, RewindSnapshot, CompactionEvent, ContextCostItem } from '../src/types/session'
 import type { SkillData, SkillFile } from '../src/types/skill'
-import type { CustomAgentData } from '../src/types/agent'
+import type { ClaudeAgentDef, CustomAgentData } from '../src/types/agent'
 import type { McpServerData, McpEnvVar, McpTool } from '../src/types/mcp'
 import type { LspServerData } from '../src/types/lsp'
 import type { AllowedDirectory } from '../src/types/dirs'
@@ -19,6 +19,7 @@ import { claudeMetaFile, parseClaudeMeta } from './claude-meta'
 import { isRevealAllowed } from './reveal-policy'
 import { claudeTransferContext } from './claude-context'
 import { parseGridwatchClaudeSettings, readClaudeCodeSettings, validateClaudeDir } from './claude-settings'
+import { claudeContextFiles, claudePluginRoots, listClaudeAgents } from './claude-config'
 import { archiveClaudeSession, deleteClaudeSession, isPidAlive, liveClaudeSessionIds } from './claude-session-files'
 import { claudeConfigDir, claudeConfigDirSource, setClaudeConfigDirOverride, claudeProjectsDir, listClaudeTranscripts, parseClaudeSubagents, parseClaudeTranscript, type ParsedClaudeSession } from './claude-sessions'
 import {
@@ -1290,8 +1291,51 @@ ipcMain.handle('claude:set-dir', async (_e, dir: unknown): Promise<{ ok: boolean
   return { ok: true }
 })
 
+// ── IPC: Claude Code agent definitions (read-only) ────────────────────────────
+// The renderer only ever sees opaque ids; this map, rebuilt on each listing, is the only way
+// claude:get-agent-file resolves a file.
+const claudeAgentFiles = new Map<string, string>()
+
+ipcMain.handle('claude:get-agents', async (): Promise<ClaudeAgentDef[]> => {
+  try {
+    const claudeDir = claudeConfigDir()
+    const projectRoots = (await loadAllSessions())
+      .filter((s) => s.source === 'claude')
+      .map((s) => s.gitRoot || s.cwd)
+      .filter((r): r is string => !!r)
+    const agents = await listClaudeAgents({ claudeDir, projectRoots, plugins: await claudePluginRoots(claudeDir) })
+    claudeAgentFiles.clear()
+    return agents.map(({ filePath, ...def }) => {
+      claudeAgentFiles.set(def.id, filePath)
+      return def
+    })
+  } catch {
+    return []
+  }
+})
+
+ipcMain.handle('claude:get-agent-file', async (_e, id: unknown): Promise<string | null> => {
+  const file = typeof id === 'string' ? claudeAgentFiles.get(id) : undefined
+  return file ? readTextMaybe(file) : null
+})
+
 async function scanClaudeSessions(): Promise<SessionData[]> {
   const transcripts = await listClaudeTranscripts()
+  // CLAUDE.md files and project memory are shared by every session in a project, so read them
+  // once per (cwd, project folder) per scan.
+  const contextCostCache = new Map<string, Promise<{ items: ContextCostItem[]; totalTokens: number }>>()
+  const claudeContextCost = (cwd: string, transcript: string) => {
+    const key = `${cwd}|${path.dirname(transcript)}`
+    let p = contextCostCache.get(key)
+    if (!p) {
+      p = claudeContextFiles({ claudeDir: claudeConfigDir(), cwd, transcriptPath: transcript }).then((files) => {
+        const items = files.map((f) => ({ label: f.label, path: f.path, tokens: Math.round(f.chars / 4) }))
+        return { items, totalTokens: items.reduce((t, i) => t + i.tokens, 0) }
+      })
+      contextCostCache.set(key, p)
+    }
+    return p
+  }
   const live = new Set(transcripts.map((t) => t.id))
   for (const key of claudeParseCache.keys()) if (!live.has(key)) claudeParseCache.delete(key)
   for (const key of claudeSubagentCache.keys()) if (!live.has(key)) claudeSubagentCache.delete(key)
@@ -1369,6 +1413,7 @@ async function scanClaudeSessions(): Promise<SessionData[]> {
         userMessageCount: parsed.userMessages.length,
         researchReportCount: 0,
         researchReports: [],
+        contextCost: await claudeContextCost(parsed.cwd, file),
       }
     } catch {
       return null

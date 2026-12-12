@@ -1,7 +1,7 @@
 import type { ClaudeSettingsInfo, SessionData, SessionSummary, SessionDetail, TransferContext } from './session';
 import type { SkillData, OrchestrationConfig, OrchestrationStatus } from './skill';
 import type { McpServerData } from './mcp';
-import type { CustomAgentData } from './agent';
+import type { ClaudeAgentDef, CustomAgentData } from './agent';
 import type { LspServerData } from './lsp';
 import type { AllowedDirectory } from './dirs';
 import type { AutoTagRule } from './autotag';
@@ -65,6 +65,8 @@ declare global {
       generateOrchestrator: (skillName: string) => Promise<{ ok: boolean; status?: OrchestrationStatus; error?: string }>;
       pickDirectory: () => Promise<{ ok: boolean; path?: string; error?: string }>;
       getClaudeSettings: () => Promise<ClaudeSettingsInfo>;
+      getClaudeAgents: () => Promise<ClaudeAgentDef[]>;
+      getClaudeAgentFile: (id: string) => Promise<string | null>;
       setClaudeDir: (dir: string | null) => Promise<{ ok: boolean; error?: string }>;
 
       // MCP
