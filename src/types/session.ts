@@ -77,6 +77,19 @@ export interface SubagentUsage {
   costUSD?: number;
 }
 
+/** What Settings → Claude Code shows. */
+export interface ClaudeSettingsInfo {
+  dir: string;
+  dirSource: 'setting' | 'env' | 'default';
+  dirExists: boolean;
+  sessionCount: number;
+  version?: string;
+  settingsFound: boolean;
+  model?: string;
+  permissionMode?: string;
+  additionalDirectories: { path: string; exists: boolean }[];
+}
+
 /** What the Transfer page can carry from a source session into a target session. */
 export interface TransferContext {
   plan: string | null;

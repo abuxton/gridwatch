@@ -193,7 +193,7 @@ function App() {
       case 'agents': return <Suspense fallback={pageFallback}><AgentsPage sessions={sessions} refreshKey={refreshKey} focusAgent={focusAgent} onFocusHandled={clearFocusAgent} /></Suspense>
       case 'insights': return <InsightsPage sessions={sessions} />
       case 'transfer': return <TransferPage sessions={sessions} />
-      case 'settings': return <SettingsPage settings={appSettings} onChange={setAppSettings} />
+      case 'settings': return <SettingsPage settings={appSettings} onChange={setAppSettings} onSessionsChanged={load} />
       default: return null
     }
   }
