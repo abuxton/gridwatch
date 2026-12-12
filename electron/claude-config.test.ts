@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { claudeContextFiles } from './claude-config'
+import { claudeContextFiles, claudePluginRoots, listClaudeAgents, parseAgentFrontmatter } from './claude-config'
 
 let tmp: string
 const put = (rel: string, content: string) => {
@@ -61,5 +61,89 @@ describe('claudeContextFiles', () => {
       transcriptPath: path.join(tmp, '.claude/projects/p/s.jsonl'),
     })
     expect(files.map((f) => f.label)).toEqual(['CLAUDE.md (user)'])
+  })
+})
+
+describe('claudePluginRoots', () => {
+  const claude = () => path.join(tmp, 'claude')
+  const touch = (rel: string, mtimeSec: number) => {
+    const p = path.join(tmp, rel)
+    fs.utimesSync(p, mtimeSec, mtimeSec)
+  }
+
+  it('lists installed plugins and the newest copy of each synced plugin, ignoring catalogues', async () => {
+    const installRoot = path.join(tmp, 'claude/plugins/cache/mkt/swift-lsp/1.0.0')
+    fs.mkdirSync(installRoot, { recursive: true })
+    put('claude/plugins/installed_plugins.json', JSON.stringify({
+      version: 2,
+      plugins: {
+        'swift-lsp@mkt': [{ scope: 'user', installPath: installRoot }],
+        'gone@mkt': [{ scope: 'user', installPath: path.join(tmp, 'missing') }],
+      },
+    }))
+    put('claude/plugins/synced/org/p1/.codex-plugin/plugin.json', JSON.stringify({ name: 'superpowers' }))
+    put('claude/plugins/synced/org/p1~g2/.claude-plugin/plugin.json', JSON.stringify({ name: 'superpowers' }))
+    touch('claude/plugins/synced/org/p1', 1000)
+    touch('claude/plugins/synced/org/p1~g2', 2000)
+    put('claude/plugins/synced/org/p2/skills/x/SKILL.md', 'no manifest')
+    put('claude/plugins/marketplaces/mkt/plugins/other/.claude-plugin/plugin.json', JSON.stringify({ name: 'other' }))
+
+    const roots = await claudePluginRoots(claude())
+    expect(roots).toEqual([
+      { name: 'p2', root: path.join(tmp, 'claude/plugins/synced/org/p2'), kind: 'synced' },
+      { name: 'superpowers', root: path.join(tmp, 'claude/plugins/synced/org/p1~g2'), kind: 'synced' },
+      { name: 'swift-lsp', root: installRoot, kind: 'installed' },
+    ])
+  })
+
+  it('copes with a missing or corrupt registry', async () => {
+    expect(await claudePluginRoots(claude())).toEqual([])
+    put('claude/plugins/installed_plugins.json', '{bad')
+    expect(await claudePluginRoots(claude())).toEqual([])
+  })
+})
+
+describe('parseAgentFrontmatter', () => {
+  it('reads quoted single-line values', () => {
+    expect(parseAgentFrontmatter('---\nname: "reviewer"\ndescription: \'Reviews code\'\ntools: Read\n---\nBody', 'file'))
+      .toEqual({ name: 'reviewer', description: 'Reviews code' })
+  })
+
+  it('falls back to the file name without frontmatter', () => {
+    expect(parseAgentFrontmatter('# Just markdown', 'my-agent')).toEqual({ name: 'my-agent', description: '' })
+  })
+
+  it('takes the first line of a multi-line description', () => {
+    expect(parseAgentFrontmatter('---\nname: a\ndescription: |\n  First line\n  Second line\n---\n', 'f'))
+      .toEqual({ name: 'a', description: 'First line' })
+  })
+})
+
+describe('listClaudeAgents', () => {
+  it('lists user, project and plugin agents with opaque ids, deduping project roots', async () => {
+    put('claude/agents/helper.md', '---\nname: helper\ndescription: Helps\n---\n')
+    put('repo/.claude/agents/db.md', '---\ndescription: Database expert\n---\n')
+    put('plug/agents/writer.md', '---\nname: writer\n---\n')
+    put('repo/.claude/agents/notes.txt', 'not an agent')
+
+    const agents = await listClaudeAgents({
+      claudeDir: path.join(tmp, 'claude'),
+      projectRoots: [path.join(tmp, 'repo'), path.join(tmp, 'repo', '.')],
+      plugins: [{ name: 'docs-kit', root: path.join(tmp, 'plug') }],
+    })
+    expect(agents.map((a) => [a.scope, a.name, a.description, a.pluginName, a.fileName])).toEqual([
+      ['user', 'helper', 'Helps', undefined, 'helper.md'],
+      ['project', 'db', 'Database expert', undefined, 'db.md'],
+      ['plugin', 'writer', '', 'docs-kit', 'writer.md'],
+    ])
+    expect(agents[1].projectRoot).toBe(path.join(tmp, 'repo'))
+    expect(new Set(agents.map((a) => a.id)).size).toBe(3)
+    for (const a of agents) {
+      expect(a.id).not.toContain('/')
+      expect(a.filePath).toBe(path.join(
+        a.scope === 'user' ? path.join(tmp, 'claude') : a.scope === 'project' ? path.join(tmp, 'repo', '.claude') : path.join(tmp, 'plug'),
+        'agents', a.fileName,
+      ))
+    }
   })
 })

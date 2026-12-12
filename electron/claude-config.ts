@@ -1,8 +1,10 @@
 // Finds Claude Code's configuration on disk: context files (CLAUDE.md, project memory), plugin
 // folders, and agent definitions. Read-only, and no Electron imports, so it can be unit-tested.
 
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
+import type { ClaudeAgentDef } from '../src/types/agent'
 
 async function readNonEmpty(p: string): Promise<string | null> {
   try {
@@ -59,6 +61,141 @@ export async function claudeContextFiles(opts: {
     seen.add(resolved)
     const text = await readNonEmpty(resolved)
     if (text !== null) out.push({ label: c.label, path: resolved, chars: text.length })
+  }
+  return out
+}
+
+// ── Plugins ───────────────────────────────────────────────────────────────────
+
+export interface PluginRoot { name: string; root: string; kind: 'installed' | 'synced' }
+
+async function isDir(p: string): Promise<boolean> {
+  return fs.promises.stat(p).then((st) => st.isDirectory(), () => false)
+}
+
+async function readJson(p: string): Promise<unknown> {
+  try {
+    return JSON.parse(await fs.promises.readFile(p, 'utf-8'))
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Plugins Claude Code has installed: entries in plugins/installed_plugins.json, plus plugins
+ * synced from an organisation under plugins/synced/<org>/<plugin>/ (only the newest copy of
+ * each). plugins/cache and plugins/marketplaces are catalogues, not installs, and are ignored.
+ */
+export async function claudePluginRoots(claudeDir: string): Promise<PluginRoot[]> {
+  const pluginsDir = path.join(claudeDir, 'plugins')
+  const out: PluginRoot[] = []
+
+  const registry = await readJson(path.join(pluginsDir, 'installed_plugins.json'))
+  const plugins = registry && typeof registry === 'object' ? (registry as { plugins?: unknown }).plugins : undefined
+  if (plugins && typeof plugins === 'object') {
+    for (const [key, installs] of Object.entries(plugins as Record<string, unknown>)) {
+      for (const inst of Array.isArray(installs) ? installs : [installs]) {
+        const root = inst && typeof inst === 'object' ? (inst as { installPath?: unknown }).installPath : undefined
+        if (typeof root === 'string' && (await isDir(root))) out.push({ name: key.split('@')[0], root, kind: 'installed' })
+      }
+    }
+  }
+
+  const newestByName = new Map<string, { root: string; mtime: number }>()
+  const syncedDir = path.join(pluginsDir, 'synced')
+  let orgs: string[] = []
+  try { orgs = await fs.promises.readdir(syncedDir) } catch { /* none */ }
+  for (const org of orgs) {
+    let entries: string[] = []
+    try { entries = await fs.promises.readdir(path.join(syncedDir, org)) } catch { continue }
+    for (const entry of entries) {
+      const root = path.join(syncedDir, org, entry)
+      if (!(await isDir(root))) continue
+      let name = entry
+      for (const manifest of ['.claude-plugin/plugin.json', '.codex-plugin/plugin.json']) {
+        const m = await readJson(path.join(root, manifest))
+        const n = m && typeof m === 'object' ? (m as { name?: unknown }).name : undefined
+        if (typeof n === 'string' && n.trim()) { name = n; break }
+      }
+      const mtime = (await fs.promises.stat(root)).mtimeMs
+      const prev = newestByName.get(name)
+      if (!prev || mtime > prev.mtime) newestByName.set(name, { root, mtime })
+    }
+  }
+  for (const [name, { root }] of newestByName) out.push({ name, root, kind: 'synced' })
+
+  return out.sort((a, b) => a.name.localeCompare(b.name) || a.root.localeCompare(b.root))
+}
+
+// ── Agents ────────────────────────────────────────────────────────────────────
+
+const unquote = (v: string) => v.trim().replace(/^(['"])(.*)\1$/, '$2').trim()
+
+/** Name and description from YAML frontmatter; simple `key: value` lines only. */
+export function parseAgentFrontmatter(content: string, fallbackName: string): { name: string; description: string } {
+  const fm = content.match(/^---\s*\n([\s\S]*?)\n---/)
+  let name = ''
+  let description = ''
+  if (fm) {
+    const lines = fm[1].split('\n')
+    lines.forEach((line, i) => {
+      const m = line.match(/^(name|description):\s*(.*)$/)
+      if (!m) return
+      let value = unquote(m[2])
+      // Block scalar (| or >): use the first indented line.
+      if (/^[|>][-+]?$/.test(value)) value = unquote(lines[i + 1] ?? '')
+      if (m[1] === 'name') name = value
+      else description = value
+    })
+  }
+  return { name: name || fallbackName, description }
+}
+
+/** Agent files from the user folder, each project's .claude/agents, and each plugin's agents/. */
+export async function listClaudeAgents(opts: {
+  claudeDir: string
+  projectRoots: string[]
+  plugins: { name: string; root: string }[]
+}): Promise<(ClaudeAgentDef & { filePath: string })[]> {
+  const sources: { dir: string; scope: ClaudeAgentDef['scope']; pluginName?: string; projectRoot?: string }[] = [
+    { dir: path.join(opts.claudeDir, 'agents'), scope: 'user' },
+  ]
+  const seenRoots = new Set<string>()
+  for (const r of opts.projectRoots) {
+    const root = path.resolve(r)
+    if (seenRoots.has(root)) continue
+    seenRoots.add(root)
+    sources.push({ dir: path.join(root, '.claude', 'agents'), scope: 'project', projectRoot: root })
+  }
+  for (const p of opts.plugins) sources.push({ dir: path.join(p.root, 'agents'), scope: 'plugin', pluginName: p.name })
+
+  const out: (ClaudeAgentDef & { filePath: string })[] = []
+  const seenFiles = new Set<string>()
+  for (const src of sources) {
+    let names: string[] = []
+    try { names = (await fs.promises.readdir(src.dir)).filter((n) => n.endsWith('.md')).sort() } catch { continue }
+    for (const fileName of names) {
+      const filePath = path.join(src.dir, fileName)
+      if (seenFiles.has(filePath)) continue
+      seenFiles.add(filePath)
+      try {
+        const st = await fs.promises.stat(filePath)
+        if (!st.isFile()) continue
+        const { name, description } = parseAgentFrontmatter(await fs.promises.readFile(filePath, 'utf-8'), fileName.replace(/\.md$/, ''))
+        out.push({
+          id: createHash('sha1').update(filePath).digest('hex').slice(0, 16),
+          name,
+          description,
+          scope: src.scope,
+          pluginName: src.pluginName,
+          projectRoot: src.projectRoot,
+          fileName,
+          size: st.size,
+          modifiedAt: new Date(st.mtimeMs).toISOString(),
+          filePath,
+        })
+      } catch { /* unreadable file */ }
+    }
   }
   return out
 }

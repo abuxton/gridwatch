@@ -69,6 +69,8 @@ contextBridge.exposeInMainWorld('gridwatchAPI', {
     ipcRenderer.invoke('skills:generate-orchestrator', skillName),
   pickDirectory: () => ipcRenderer.invoke('app:pick-directory'),
   getClaudeSettings: () => ipcRenderer.invoke('claude:get-settings'),
+  getClaudeAgents: () => ipcRenderer.invoke('claude:get-agents'),
+  getClaudeAgentFile: (id: string) => ipcRenderer.invoke('claude:get-agent-file', id),
   setClaudeDir: (dir: string | null) => ipcRenderer.invoke('claude:set-dir', dir),
 
   // MCP

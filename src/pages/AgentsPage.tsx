@@ -3,7 +3,7 @@ import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import { claudeAgentGroups, filterBySource } from '../lib/sessionStats'
 import type { SessionSummary } from '../types/session'
-import type { CustomAgentData } from '../types/agent'
+import type { ClaudeAgentDef, CustomAgentData } from '../types/agent'
 import styles from './AgentsPage.module.css'
 
 const MAX_VISIBLE_SESSIONS = 5
@@ -27,7 +27,20 @@ interface CustomAgent {
   data: CustomAgentData
 }
 
-type AgentType = BuiltInAgent | CustomAgent
+/** A Claude Code agent definition file (user, project or plugin), linked to the sessions that ran it. */
+interface ClaudeDefAgent {
+  kind: 'claudeDef'
+  id: string
+  displayName: string
+  description: string
+  badge: 'claude'
+  sessions: SessionSummary[]
+  def: ClaudeAgentDef
+}
+
+type AgentType = BuiltInAgent | CustomAgent | ClaudeDefAgent
+
+const CLAUDE_SCOPE_LABEL: Record<ClaudeAgentDef['scope'], string> = { user: 'User', project: 'Project', plugin: 'Plugin' }
 
 /** Build the fixed list of built-in agent types from session data */
 function buildBuiltInAgents(sessions: SessionSummary[]): BuiltInAgent[] {
@@ -63,9 +76,29 @@ function buildBuiltInAgents(sessions: SessionSummary[]): BuiltInAgent[] {
   ]
 }
 
-/** One entry per Claude Code subagent type (Explore, general-purpose, …), from Claude sessions only. */
-function buildClaudeAgents(sessions: SessionSummary[]): BuiltInAgent[] {
-  return claudeAgentGroups(sessions).map(({ type, sessions: list }) => ({
+/**
+ * Claude entries: one per agent definition file (linked to Claude sessions that ran an agent of
+ * that name), plus one per subagent type that has no definition (Explore, general-purpose, …).
+ */
+function buildClaudeAgents(sessions: SessionSummary[], defs: ClaudeAgentDef[]): (BuiltInAgent | ClaudeDefAgent)[] {
+  const groups = claudeAgentGroups(sessions)
+  const byType = new Map(groups.map((g) => [g.type.toLowerCase(), g.sessions]))
+  const defined = new Set(defs.map((d) => d.name.toLowerCase()))
+  const defEntries: ClaudeDefAgent[] = defs.map((def) => ({
+    kind: 'claudeDef',
+    id: `claude-def-${def.id}`,
+    displayName: def.name,
+    description: def.description || 'Claude Code agent — no description provided.',
+    badge: 'claude',
+    sessions: byType.get(def.name.toLowerCase()) ?? [],
+    def,
+  }))
+  return [...defEntries, ...buildClaudeSubagentTypes(groups.filter((g) => !defined.has(g.type.toLowerCase())))]
+}
+
+/** One entry per Claude Code subagent type without a definition file. */
+function buildClaudeSubagentTypes(groups: { type: string; sessions: SessionSummary[] }[]): BuiltInAgent[] {
+  return groups.map(({ type, sessions: list }) => ({
     kind: 'built-in',
     id: `claude-${type}`,
     displayName: type,
@@ -147,6 +180,7 @@ function AgentsPage({ sessions, refreshKey, focusAgent, onFocusHandled }: Agents
   const [selected, setSelected] = useState<AgentType | null>(null)
   const [sessionSearch, setSessionSearch] = useState('')
   const [customAgents, setCustomAgents] = useState<CustomAgentData[]>([])
+  const [claudeDefs, setClaudeDefs] = useState<ClaudeAgentDef[]>([])
   const [activeFile, setActiveFile] = useState('')
   const [fileContent, setFileContent] = useState('')
   const [fileLoading, setFileLoading] = useState(false)
@@ -156,12 +190,26 @@ function AgentsPage({ sessions, refreshKey, focusAgent, onFocusHandled }: Agents
     window.gridwatchAPI.getCustomAgents()
       .then(setCustomAgents)
       .catch(() => setCustomAgents([]))
+    window.gridwatchAPI.getClaudeAgents()
+      .then(setClaudeDefs)
+      .catch(() => setClaudeDefs([]))
   }, [refreshKey])
+
+  // Load the definition file when a Claude agent is selected
+  const selectedClaudeDefId = selected?.kind === 'claudeDef' ? selected.def.id : null
+  useEffect(() => {
+    if (!selectedClaudeDefId) return
+    setFileLoading(true)
+    window.gridwatchAPI.getClaudeAgentFile(selectedClaudeDefId)
+      .then((content) => setFileContent(content ?? ''))
+      .catch(() => setFileContent(''))
+      .finally(() => setFileLoading(false))
+  }, [selectedClaudeDefId])
 
   // Load file content when a custom agent file is selected
   useEffect(() => {
     if (!selected || selected.kind !== 'custom' || !activeFile) {
-      setFileContent('')
+      if (selected?.kind !== 'claudeDef') setFileContent('')
       return
     }
     setFileLoading(true)
@@ -177,8 +225,8 @@ function AgentsPage({ sessions, refreshKey, focusAgent, onFocusHandled }: Agents
     const copilot = filterBySource(sessions, 'copilot')
     const builtIn = buildBuiltInAgents(copilot)
     const custom = buildCustomAgents(customAgents, copilot)
-    return [...builtIn, ...custom, ...buildClaudeAgents(sessions)]
-  }, [sessions, customAgents])
+    return [...builtIn, ...custom, ...buildClaudeAgents(sessions, claudeDefs)]
+  }, [sessions, customAgents, claudeDefs])
 
   // Precomputed here rather than in the render loop, where it allocated and parsed two Date
   // objects per session per agent card on every render. ISO timestamps compare correctly as
@@ -280,7 +328,7 @@ function AgentsPage({ sessions, refreshKey, focusAgent, onFocusHandled }: Agents
               </span>
             </div>
             <div className={styles.agentMeta}>
-              {agent.kind === 'built-in' ? (
+              {agent.kind !== 'custom' ? (
                 <>
                   <span className={styles.sessionCount}>{agent.sessions.length} sessions</span>
                   {lastUsedByAgent.has(agent.id) && (
@@ -322,7 +370,7 @@ function AgentsPage({ sessions, refreshKey, focusAgent, onFocusHandled }: Agents
             <div className={styles.description}>{displayedAgent.description}</div>
 
             {/* Overview for built-in agents */}
-            {displayedAgent.kind === 'built-in' && stats && (
+            {displayedAgent.kind !== 'custom' && stats && (
               <div className={styles.section}>
                 <div className={styles.sectionTitle}>OVERVIEW</div>
                 <div className={styles.fieldRow}>
@@ -376,6 +424,43 @@ function AgentsPage({ sessions, refreshKey, focusAgent, onFocusHandled }: Agents
                 </div>
               </div>
             )}
+
+            {/* Details and definition file for Claude agents */}
+            {displayedAgent.kind === 'claudeDef' && (<>
+              <div className={styles.section}>
+                <div className={styles.sectionTitle}>DETAILS</div>
+                <div className={styles.fieldRow}>
+                  <span className={styles.fieldLabel}>Scope</span>
+                  <span className={styles.fieldValue}>{CLAUDE_SCOPE_LABEL[displayedAgent.def.scope]}</span>
+                </div>
+                {displayedAgent.def.pluginName && (
+                  <div className={styles.fieldRow}>
+                    <span className={styles.fieldLabel}>Plugin</span>
+                    <span className={styles.fieldValue}>{displayedAgent.def.pluginName}</span>
+                  </div>
+                )}
+                {displayedAgent.def.projectRoot && (
+                  <div className={styles.fieldRow}>
+                    <span className={styles.fieldLabel}>Project</span>
+                    <span className={styles.fieldValue}>{displayedAgent.def.projectRoot}</span>
+                  </div>
+                )}
+                <div className={styles.fieldRow}>
+                  <span className={styles.fieldLabel}>Last modified</span>
+                  <span className={styles.fieldValue}>{relativeTime(displayedAgent.def.modifiedAt)}</span>
+                </div>
+              </div>
+              <div className={styles.section}>
+                <div className={styles.sectionTitle}>{displayedAgent.def.fileName}</div>
+                {fileLoading ? (
+                  <div className={styles.emptyState}>LOADING…</div>
+                ) : fileContent ? (
+                  <div className={styles.fileContent}>{renderMarkdown(fileContent)}</div>
+                ) : (
+                  <div className={styles.emptyState}>No content</div>
+                )}
+              </div>
+            </>)}
 
             {/* File viewer for custom agents */}
             {displayedAgent.kind === 'custom' && displayedAgent.data.files.length > 0 && (
