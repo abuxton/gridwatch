@@ -19,6 +19,7 @@ import { claudeMetaFile, parseClaudeMeta } from './claude-meta'
 import { isRevealAllowed } from './reveal-policy'
 import { claudeTransferContext } from './claude-context'
 import { parseGridwatchClaudeSettings, readClaudeCodeSettings, validateClaudeDir } from './claude-settings'
+import { claudeContextFiles } from './claude-config'
 import { archiveClaudeSession, deleteClaudeSession, isPidAlive, liveClaudeSessionIds } from './claude-session-files'
 import { claudeConfigDir, claudeConfigDirSource, setClaudeConfigDirOverride, claudeProjectsDir, listClaudeTranscripts, parseClaudeSubagents, parseClaudeTranscript, type ParsedClaudeSession } from './claude-sessions'
 import {
@@ -1292,6 +1293,21 @@ ipcMain.handle('claude:set-dir', async (_e, dir: unknown): Promise<{ ok: boolean
 
 async function scanClaudeSessions(): Promise<SessionData[]> {
   const transcripts = await listClaudeTranscripts()
+  // CLAUDE.md files and project memory are shared by every session in a project, so read them
+  // once per (cwd, project folder) per scan.
+  const contextCostCache = new Map<string, Promise<{ items: ContextCostItem[]; totalTokens: number }>>()
+  const claudeContextCost = (cwd: string, transcript: string) => {
+    const key = `${cwd}|${path.dirname(transcript)}`
+    let p = contextCostCache.get(key)
+    if (!p) {
+      p = claudeContextFiles({ claudeDir: claudeConfigDir(), cwd, transcriptPath: transcript }).then((files) => {
+        const items = files.map((f) => ({ label: f.label, path: f.path, tokens: Math.round(f.chars / 4) }))
+        return { items, totalTokens: items.reduce((t, i) => t + i.tokens, 0) }
+      })
+      contextCostCache.set(key, p)
+    }
+    return p
+  }
   const live = new Set(transcripts.map((t) => t.id))
   for (const key of claudeParseCache.keys()) if (!live.has(key)) claudeParseCache.delete(key)
   for (const key of claudeSubagentCache.keys()) if (!live.has(key)) claudeSubagentCache.delete(key)
@@ -1369,6 +1385,7 @@ async function scanClaudeSessions(): Promise<SessionData[]> {
         userMessageCount: parsed.userMessages.length,
         researchReportCount: 0,
         researchReports: [],
+        contextCost: await claudeContextCost(parsed.cwd, file),
       }
     } catch {
       return null
