@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, memo } from 'react'
 import type { AllowedDirectory } from '../types/dirs'
 import type { AutoTagRule } from '../types/autotag'
+import type { ClaudeSettingsInfo } from '../types/session'
 import TagInput from '../components/TagInput'
 import styles from './SettingsPage.module.css'
 
@@ -77,9 +78,47 @@ const SPACING_PRESETS: { label: string; value: AppSettings['spacing'] }[] = [
 interface Props {
   settings: AppSettings
   onChange: (s: AppSettings) => void
+  /** Reload the session list (e.g. after the Claude data folder changes). */
+  onSessionsChanged?: () => void
 }
 
-function SettingsPage({ settings, onChange }: Props) {
+const CLAUDE_DIR_SOURCE_LABEL: Record<ClaudeSettingsInfo['dirSource'], string> = {
+  setting: 'GridWatch setting',
+  env: 'CLAUDE_CONFIG_DIR',
+  default: 'default',
+}
+
+function SettingsPage({ settings, onChange, onSessionsChanged }: Props) {
+  const [claude, setClaude] = useState<ClaudeSettingsInfo | null>(null)
+  const [claudeError, setClaudeError] = useState<string | null>(null)
+  const [claudeBusy, setClaudeBusy] = useState(false)
+
+  const loadClaude = useCallback(() => {
+    window.gridwatchAPI.getClaudeSettings().then(setClaude).catch(() => {})
+  }, [])
+
+  useEffect(() => { loadClaude() }, [loadClaude])
+
+  const changeClaudeDir = async (dir: string | null) => {
+    setClaudeBusy(true)
+    setClaudeError(null)
+    try {
+      const r = await window.gridwatchAPI.setClaudeDir(dir)
+      if (!r.ok) setClaudeError(r.error ?? 'Could not change the folder')
+      else {
+        loadClaude()
+        onSessionsChanged?.()
+      }
+    } finally {
+      setClaudeBusy(false)
+    }
+  }
+
+  const pickClaudeDir = async () => {
+    const r = await window.gridwatchAPI.pickDirectory()
+    if (r.ok && r.path) await changeClaudeDir(r.path)
+    else if (r.error) setClaudeError(r.error)
+  }
   const [tokenInput, setTokenInput] = useState('')
   const [hasToken, setHasToken] = useState(false)
   const [dirs, setDirs] = useState<AllowedDirectory[]>([])
@@ -402,6 +441,69 @@ function SettingsPage({ settings, onChange }: Props) {
         >
           {addingDir ? 'ADDING…' : '+ ADD DIRECTORY'}
         </button>
+      </div>
+
+      {/* Claude Code */}
+      <div className={styles.panel}>
+        <div className={styles.sectionTitle}>CLAUDE CODE</div>
+        <div className={styles.description}>
+          Where GridWatch reads Claude Code sessions from, and the Claude Code settings that affect them. GridWatch never edits Claude Code's files.
+        </div>
+
+        {claudeError && (
+          <div className={styles.dirError}>
+            {claudeError}
+            <button className={styles.dirErrorDismiss} onClick={() => setClaudeError(null)} aria-label="Dismiss error">×</button>
+          </div>
+        )}
+
+        {claude && (<>
+          <div className={styles.description}>DATA FOLDER · {CLAUDE_DIR_SOURCE_LABEL[claude.dirSource]}</div>
+          <div className={styles.dirList}>
+            <div className={styles.dirRow}>
+              <span className={styles.dirPath} title={claude.dir}>{claude.dir}</span>
+              <span className={claude.dirExists ? styles.dirExists : styles.dirMissing}>{claude.dirExists ? '✓' : '✗'}</span>
+            </div>
+          </div>
+          <div className={styles.description}>
+            {claude.dirExists
+              ? `${claude.sessionCount} session${claude.sessionCount === 1 ? '' : 's'} found`
+              : 'Folder not found'}
+          </div>
+          <button className={styles.dirAddBtn} onClick={() => void pickClaudeDir()} disabled={claudeBusy}>
+            {claudeBusy ? 'CHANGING…' : 'CHANGE…'}
+          </button>
+          {claude.dirSource === 'setting' && (
+            <button className={styles.dirAddBtn} onClick={() => void changeClaudeDir(null)} disabled={claudeBusy}>
+              USE DEFAULT
+            </button>
+          )}
+
+          <div className={styles.description} style={{ marginTop: 12 }}>
+            VERSION · {claude.version ?? 'unknown (no sessions yet)'}
+            <br />
+            DEFAULT MODEL · {claude.model ?? 'not set (Claude Code default)'}
+            <br />
+            PERMISSION MODE · {claude.permissionMode ?? 'not set (Claude Code default)'}
+          </div>
+
+          <div className={styles.description} style={{ marginTop: 12 }}>
+            ADDITIONAL DIRECTORIES · read-only; manage them in Claude Code with /permissions
+          </div>
+          <div className={styles.dirList}>
+            {claude.additionalDirectories.length === 0 && (
+              <div className={styles.dirEmpty}>
+                {claude.settingsFound ? 'None configured' : 'No Claude Code settings.json found'}
+              </div>
+            )}
+            {claude.additionalDirectories.map((d) => (
+              <div key={d.path} className={styles.dirRow}>
+                <span className={styles.dirPath} title={d.path}>{d.path}</span>
+                <span className={d.exists ? styles.dirExists : styles.dirMissing}>{d.exists ? '✓' : '✗'}</span>
+              </div>
+            ))}
+          </div>
+        </>)}
       </div>
 
       {/* Auto-Tag Rules */}

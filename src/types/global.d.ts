@@ -1,4 +1,4 @@
-import type { SessionData, SessionSummary, SessionDetail, TransferContext } from './session';
+import type { ClaudeSettingsInfo, SessionData, SessionSummary, SessionDetail, TransferContext } from './session';
 import type { SkillData, OrchestrationConfig, OrchestrationStatus } from './skill';
 import type { McpServerData } from './mcp';
 import type { CustomAgentData } from './agent';
@@ -64,6 +64,8 @@ declare global {
       previewOrchestrator: (skillName: string) => Promise<{ ok: boolean; block?: string; error?: string }>;
       generateOrchestrator: (skillName: string) => Promise<{ ok: boolean; status?: OrchestrationStatus; error?: string }>;
       pickDirectory: () => Promise<{ ok: boolean; path?: string; error?: string }>;
+      getClaudeSettings: () => Promise<ClaudeSettingsInfo>;
+      setClaudeDir: (dir: string | null) => Promise<{ ok: boolean; error?: string }>;
 
       // MCP
       getMcpServers: () => Promise<McpServerData[]>;

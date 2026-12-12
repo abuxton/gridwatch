@@ -45,9 +45,27 @@ export interface ParsedClaudeSession {
   toolCalls: number
 }
 
-export function claudeConfigDir(): string {
+// Set from GridWatch's own settings (Settings → Claude Code). An app launched from the Dock
+// doesn't inherit shell variables, so CLAUDE_CONFIG_DIR alone isn't enough.
+let configDirOverride: string | null = null
+
+export function setClaudeConfigDirOverride(dir: string | null): void {
+  configDirOverride = dir && dir.trim() ? dir : null
+}
+
+/** Where the Claude data folder setting comes from: GridWatch setting > CLAUDE_CONFIG_DIR > ~/.claude. */
+export function claudeConfigDirSource(): 'setting' | 'env' | 'default' {
+  if (configDirOverride) return 'setting'
   const env = process.env.CLAUDE_CONFIG_DIR
-  return env && env.trim() ? env : path.join(os.homedir(), '.claude')
+  return env && env.trim() ? 'env' : 'default'
+}
+
+export function claudeConfigDir(): string {
+  switch (claudeConfigDirSource()) {
+    case 'setting': return configDirOverride as string
+    case 'env': return process.env.CLAUDE_CONFIG_DIR as string
+    default: return path.join(os.homedir(), '.claude')
+  }
 }
 
 export function claudeProjectsDir(): string {

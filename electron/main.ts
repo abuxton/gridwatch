@@ -7,7 +7,7 @@ import fs from 'node:fs'
 import readline from 'node:readline'
 import https from 'node:https'
 import { randomUUID, createHash } from 'node:crypto'
-import type { SessionData, SessionSummary, SessionDetail, SubagentUsage, TransferContext, TokenDataPoint, RewindSnapshot, CompactionEvent, ContextCostItem } from '../src/types/session'
+import type { ClaudeSettingsInfo, SessionData, SessionSummary, SessionDetail, SubagentUsage, TransferContext, TokenDataPoint, RewindSnapshot, CompactionEvent, ContextCostItem } from '../src/types/session'
 import type { SkillData, SkillFile } from '../src/types/skill'
 import type { CustomAgentData } from '../src/types/agent'
 import type { McpServerData, McpEnvVar, McpTool } from '../src/types/mcp'
@@ -18,8 +18,9 @@ import type { OrchestrationConfig, OrchestrationStatus } from '../src/types/skil
 import { claudeMetaFile, parseClaudeMeta } from './claude-meta'
 import { isRevealAllowed } from './reveal-policy'
 import { claudeTransferContext } from './claude-context'
+import { parseGridwatchClaudeSettings, readClaudeCodeSettings, validateClaudeDir } from './claude-settings'
 import { archiveClaudeSession, deleteClaudeSession, isPidAlive, liveClaudeSessionIds } from './claude-session-files'
-import { claudeConfigDir, claudeProjectsDir, listClaudeTranscripts, parseClaudeSubagents, parseClaudeTranscript, type ParsedClaudeSession } from './claude-sessions'
+import { claudeConfigDir, claudeConfigDirSource, setClaudeConfigDirOverride, claudeProjectsDir, listClaudeTranscripts, parseClaudeSubagents, parseClaudeTranscript, type ParsedClaudeSession } from './claude-sessions'
 import {
   buildManagedBlock,
   computeOrchestrationStatus,
@@ -30,6 +31,12 @@ import {
 
 // Must be set before app is ready so the OS picks it up for dock/taskbar tooltip
 app.setName('GridWatch')
+
+// GridWatch's Claude settings (Settings → Claude Code), loaded before the first scan.
+const claudeSettingsPath = path.join(app.getPath('userData'), 'gridwatch-claude-settings.json')
+try {
+  setClaudeConfigDirOverride(parseGridwatchClaudeSettings(JSON.parse(fs.readFileSync(claudeSettingsPath, 'utf-8'))).claudeDir ?? null)
+} catch { /* no settings yet */ }
 
 const require = createRequire(import.meta.url)
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -1239,6 +1246,49 @@ async function loadClaudeSubagents(sessionId: string): Promise<SubagentUsage[]> 
   claudeSubagentCache.set(sessionId, { key, data })
   return data
 }
+
+// ── IPC: Settings → Claude Code ───────────────────────────────────────────────
+
+ipcMain.handle('claude:get-settings', async (): Promise<ClaudeSettingsInfo> => {
+  const dir = claudeConfigDir()
+  const exists = async (p: string) => fs.promises.stat(p).then(() => true, () => false)
+  const claudeSessions = (await loadAllSessions()).filter((s) => s.source === 'claude')
+  const settings = await readClaudeCodeSettings(dir, os.homedir())
+  return {
+    dir,
+    dirSource: claudeConfigDirSource(),
+    dirExists: await exists(dir),
+    sessionCount: claudeSessions.length,
+    // Sessions are sorted newest first, so this is the most recently used Claude Code version.
+    version: claudeSessions.find((s) => s.claudeVersion)?.claudeVersion,
+    settingsFound: settings.found,
+    model: settings.model,
+    permissionMode: settings.permissionMode,
+    additionalDirectories: await Promise.all(settings.additionalDirectories.map(async (p) => ({ path: p, exists: await exists(p) }))),
+  }
+})
+
+ipcMain.handle('claude:set-dir', async (_e, dir: unknown): Promise<{ ok: boolean; error?: string }> => {
+  let value: string | null = null
+  if (dir !== null) {
+    const v = await validateClaudeDir(dir)
+    if (!v.ok) return { ok: false, error: v.error }
+    value = v.dir
+  }
+  try {
+    await fs.promises.mkdir(path.dirname(claudeSettingsPath), { recursive: true })
+    await atomicWriteJsonAsync(claudeSettingsPath, value ? { claudeDir: value } : {})
+  } catch (err) {
+    return { ok: false, error: `Could not save the setting: ${(err as Error).message}` }
+  }
+  setClaudeConfigDirOverride(value)
+  // Everything cached about Claude sessions came from the old folder.
+  claudeParseCache.clear()
+  claudeSubagentCache.clear()
+  claudeTranscriptPaths.clear()
+  invalidateSessionsCache()
+  return { ok: true }
+})
 
 async function scanClaudeSessions(): Promise<SessionData[]> {
   const transcripts = await listClaudeTranscripts()

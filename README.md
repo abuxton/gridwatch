@@ -248,7 +248,8 @@ If Claude Code is installed, its sessions appear alongside Copilot sessions with
 
 | Data                                   | Source                                                                                                             |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| Session transcript                     | `~/.claude/projects/<encoded-cwd>/<uuid>.jsonl` (or `$CLAUDE_CONFIG_DIR/projects/…`)                               |
+| Session transcript                     | `~/.claude/projects/<encoded-cwd>/<uuid>.jsonl`; the folder can be changed in **Settings → Claude Code** (otherwise `$CLAUDE_CONFIG_DIR`, then `~/.claude`) |
+| Claude Code settings (read-only)       | `model`, `permissions.defaultMode` and `permissions.additionalDirectories` from `<claude dir>/settings.json`, shown in Settings |
 | Title, prompts, tools, agents, files   | `ai-title` / `custom-title`, `user`, and `assistant` `tool_use` entries in the transcript                          |
 | Token usage                            | `usage` on each assistant message (`input + cache_read + cache_creation` tokens = context occupancy per request)   |
 | Compactions                            | `system` entries with `subtype: compact_boundary` (`compactMetadata.preTokens`) and the following compact summary  |
