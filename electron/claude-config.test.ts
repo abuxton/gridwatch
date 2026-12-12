@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { claudeContextFiles, claudePluginRoots, listClaudeAgents, parseAgentFrontmatter } from './claude-config'
+import { claudeContextFiles, claudeJsonPath, claudePluginRoots, listClaudeAgents, listClaudeMcpServers, listClaudeSkills, maskMcpArgs, maskUrl, parseAgentFrontmatter, resolveSkillFile } from './claude-config'
 
 let tmp: string
 const put = (rel: string, content: string) => {
@@ -145,5 +145,128 @@ describe('listClaudeAgents', () => {
         'agents', a.fileName,
       ))
     }
+  })
+})
+
+describe('listClaudeSkills', () => {
+  it('lists user, project and plugin skills with files and token estimates', async () => {
+    put('claude/skills/drawing/SKILL.md', '---\nname: drawing\ndescription: Draws things\n---\n' + 'x'.repeat(400))
+    put('claude/skills/drawing/references/tips.md', 'tips')
+    put('claude/skills/.hidden/SKILL.md', 'hidden')
+    put('claude/skills/no-skill-file/README.md', 'not a skill')
+    put('repo/.claude/skills/deploy/SKILL.md', 'Deploy steps without frontmatter')
+    put('plug/skills/planning/SKILL.md', '---\ndescription: Plans work\n---\n')
+
+    const skills = await listClaudeSkills({
+      claudeDir: path.join(tmp, 'claude'),
+      projectRoots: [path.join(tmp, 'repo')],
+      plugins: [{ name: 'superpowers', root: path.join(tmp, 'plug') }],
+    })
+    expect(skills.map((k) => [k.scope, k.name, k.description, k.pluginName])).toEqual([
+      ['user', 'drawing', 'Draws things', undefined],
+      ['project', 'deploy', '', undefined],
+      ['plugin', 'planning', 'Plans work', 'superpowers'],
+    ])
+    expect(skills[0].files.map((f) => f.name)).toEqual(['SKILL.md', path.join('references', 'tips.md')])
+    expect(skills[0].estimatedTokens).toBe(Math.round(skills[0].files[0].size / 4))
+    expect(skills[1].projectRoot).toBe(path.join(tmp, 'repo'))
+    expect(skills[0].dirPath).toBe(path.join(tmp, 'claude/skills/drawing'))
+    expect(new Set(skills.map((k) => k.id)).size).toBe(3)
+  })
+
+  it('follows symlinked skill folders', async () => {
+    put('shared/skills/act/SKILL.md', '---\nname: act\ndescription: Runs actions\n---\n')
+    fs.mkdirSync(path.join(tmp, 'claude/skills'), { recursive: true })
+    fs.symlinkSync(path.join(tmp, 'shared/skills/act'), path.join(tmp, 'claude/skills/act'))
+    const skills = await listClaudeSkills({ claudeDir: path.join(tmp, 'claude'), projectRoots: [], plugins: [] })
+    expect(skills.map((k) => [k.scope, k.name, k.files.map((f) => f.name)])).toEqual([['user', 'act', ['SKILL.md']]])
+  })
+
+  it('lists skills synced from claude.ai under skills/synced/<org>/, skipping dot-folders', async () => {
+    put('claude/skills/synced/org-1/deep-research/SKILL.md', '---\nname: deep-research\n---\n')
+    put('claude/skills/synced/.bucket-org-1/stale/SKILL.md', 'stale copy')
+    const skills = await listClaudeSkills({ claudeDir: path.join(tmp, 'claude'), projectRoots: [], plugins: [] })
+    expect(skills.map((k) => [k.scope, k.name])).toEqual([['synced', 'deep-research']])
+  })
+
+  it('lists at most 50 files per skill', async () => {
+    put('claude/skills/big/SKILL.md', 'big')
+    for (let i = 0; i < 60; i++) put(`claude/skills/big/f${String(i).padStart(2, '0')}.md`, 'x')
+    const [big] = await listClaudeSkills({ claudeDir: path.join(tmp, 'claude'), projectRoots: [], plugins: [] })
+    expect(big.files).toHaveLength(50)
+    expect(big.files[0].name).toBe('SKILL.md')
+  })
+})
+
+describe('resolveSkillFile', () => {
+  const dir = '/skills/drawing'
+  const files = [{ name: 'SKILL.md' }, { name: path.join('references', 'tips.md') }]
+  it('resolves a listed file', () => {
+    expect(resolveSkillFile(dir, files, path.join('references', 'tips.md'))).toBe(path.join(dir, 'references', 'tips.md'))
+  })
+  it.each([['../secret'], ['/etc/passwd'], ['other.md'], [42], ['references/../../x']])('rejects %j', (rel) => {
+    expect(resolveSkillFile(dir, files, rel)).toBeNull()
+  })
+})
+
+describe('MCP masking', () => {
+  it('masks values after secret-looking flags and in --flag=value', () => {
+    expect(maskMcpArgs(['--api-key', 'abc', '--port', '8080', '--token=xyz', '--auth', 'Bearer q', '-y', 'pkg@1']))
+      .toEqual(['--api-key', '••••', '--port', '8080', '--token=••••', '--auth', '••••', '-y', 'pkg@1'])
+  })
+
+  it('masks args that look like credentials', () => {
+    expect(maskMcpArgs(['sk-ant-abc123', 'ghp_abcdef', 'AKIAABCDEFGHIJKLMNOP', 'x'.repeat(40), '@modelcontextprotocol/server-github', 'short']))
+      .toEqual(['••••', '••••', '••••', '••••', '@modelcontextprotocol/server-github', 'short'])
+  })
+
+  it('strips user info and masks every query value in URLs', () => {
+    expect(maskUrl('https://user:pass@mcp.example.dev/sse?token=abc&region=eu')).toBe('https://mcp.example.dev/sse?token=••••&region=••••')
+    expect(maskUrl('https://mcp.example.dev/mcp')).toBe('https://mcp.example.dev/mcp')
+    expect(maskUrl('not a url ?token=abc')).toBe('••••')
+  })
+})
+
+describe('claudeJsonPath', () => {
+  it('uses ~/.claude.json for the default folder and <dir>/.claude.json otherwise', () => {
+    expect(claudeJsonPath('/home/dev/.claude', '/home/dev')).toBe('/home/dev/.claude.json')
+    expect(claudeJsonPath('/custom/claude', '/home/dev')).toBe('/custom/claude/.claude.json')
+  })
+})
+
+describe('listClaudeMcpServers', () => {
+  it('lists user, local, project and plugin servers without secret values', async () => {
+    const claudeJson = put('home/.claude.json', JSON.stringify({
+      oauthAccount: { emailAddress: 'someone@example.com' },
+      mcpServers: { github: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'], env: { GITHUB_TOKEN: 'ghp_secret', LOG_LEVEL: 'info' } } },
+      projects: { [path.join(tmp, 'repo')]: { mcpServers: { db: { type: 'sse', url: 'https://db.dev/sse?key=k', headers: { Authorization: 'Bearer x' } } } } },
+    }))
+    put('repo/.mcp.json', JSON.stringify({ mcpServers: { github: { url: 'https://api.dev/mcp' } } }))
+    put('plug/.mcp.json', JSON.stringify({ docs: { command: 'docs-mcp', args: ['--api-key', 'sk-abc'] } }))
+
+    const servers = await listClaudeMcpServers({
+      claudeJsonPath: claudeJson,
+      projectRoots: [path.join(tmp, 'repo')],
+      plugins: [{ name: 'docs-kit', root: path.join(tmp, 'plug') }],
+    })
+    expect(servers.map((v) => [v.scope, v.name, v.type])).toEqual([
+      ['user', 'github', 'stdio'],
+      ['local', 'db', 'sse'],
+      ['project', 'github', 'http'],
+      ['plugin', 'docs', 'stdio'],
+    ])
+    expect(servers[0].envVars).toEqual([{ name: 'GITHUB_TOKEN', isSecret: true }, { name: 'LOG_LEVEL', isSecret: false }])
+    expect(servers[1]).toMatchObject({ url: 'https://db.dev/sse?key=••••', headerNames: ['Authorization'], projectRoot: path.join(tmp, 'repo') })
+    expect(servers[3]).toMatchObject({ args: ['--api-key', '••••'], pluginName: 'docs-kit' })
+    expect(new Set(servers.map((v) => v.id)).size).toBe(4)
+    const json = JSON.stringify(servers)
+    for (const secret of ['ghp_secret', 'Bearer x', 'sk-abc', 'someone@example.com']) expect(json).not.toContain(secret)
+  })
+
+  it('skips corrupt files and keeps the other sources', async () => {
+    const claudeJson = put('home/.claude.json', '{bad')
+    put('repo/.mcp.json', JSON.stringify({ mcpServers: { ok: { command: 'x' } } }))
+    const servers = await listClaudeMcpServers({ claudeJsonPath: claudeJson, projectRoots: [path.join(tmp, 'repo')], plugins: [] })
+    expect(servers.map((v) => v.name)).toEqual(['ok'])
   })
 })

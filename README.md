@@ -249,6 +249,8 @@ If Claude Code is installed, its sessions appear alongside Copilot sessions with
 | Data                                   | Source                                                                                                             |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
 | Session transcript                     | `~/.claude/projects/<encoded-cwd>/<uuid>.jsonl`; the folder can be changed in **Settings → Claude Code** (otherwise `$CLAUDE_CONFIG_DIR`, then `~/.claude`) |
+| Claude context cost                    | `<claude dir>/CLAUDE.md`, `CLAUDE.md` / `CLAUDE.local.md` / `.claude/CLAUDE.md` from each folder down to the session's cwd, and the project's `memory/MEMORY.md` |
+| Claude agents, skills, MCP (read-only) | `<claude dir>/agents`, `<claude dir>/skills` (incl. symlinks and `skills/synced/`), each project's `.claude/agents`, `.claude/skills` and `.mcp.json`, `mcpServers` in `.claude.json`, and installed or synced plugins (catalogue folders are ignored). Claude's MCP servers are never started |
 | Claude Code settings (read-only)       | `model`, `permissions.defaultMode` and `permissions.additionalDirectories` from `<claude dir>/settings.json`, shown in Settings |
 | Title, prompts, tools, agents, files   | `ai-title` / `custom-title`, `user`, and `assistant` `tool_use` entries in the transcript                          |
 | Token usage                            | `usage` on each assistant message (`input + cache_read + cache_creation` tokens = context occupancy per request)   |
