@@ -140,7 +140,7 @@ function TokensPage({ sessions }: Props) {
           <div className={styles.statLabel}>MAX TOKENS SEEN</div>
         </div>
         {showCost && (
-          <div className={styles.statCard} title={cost.withoutCost > 0 ? `${cost.withoutCost} Claude session(s) have no cost data` : undefined}>
+          <div className={styles.statCard} data-cost title={cost.withoutCost > 0 ? `${cost.withoutCost} Claude session(s) have no cost data` : undefined}>
             <div className={styles.statValue}>{cost.withCost > 0 ? formatUSD(cost.totalUSD) : '—'}</div>
             <div className={styles.statLabel}>
               {cost.withCost > 0 ? `CLAUDE COST · ${cost.withCost} SESSION${cost.withCost === 1 ? '' : 'S'}` : 'CLAUDE COST · NO COST DATA'}
@@ -200,7 +200,7 @@ function TokensPage({ sessions }: Props) {
                 <th className={styles.thLeft}>SOURCE</th>
                 <th className={styles.thRight}>PEAK TOKENS</th>
                 <th className={styles.thRight}>PEAK %</th>
-                {showCost && <th className={styles.thRight}>COST</th>}
+                {showCost && <th className={styles.thRight} data-cost>COST</th>}
                 <th className={styles.thBar}></th>
               </tr>
             </thead>
@@ -217,7 +217,7 @@ function TokensPage({ sessions }: Props) {
                       <td className={styles.tdRight}>{s.peakTokens.toLocaleString()}</td>
                       <td className={styles.tdRight}>{s.contextWindowEstimated ? '~' : ''}{s.peakUtilisation.toFixed(1)}%</td>
                       {showCost && (
-                        <td className={styles.tdRight}>{s.cost?.totalCostUSD !== undefined ? formatUSD(s.cost.totalCostUSD) : '—'}</td>
+                        <td className={styles.tdRight} data-cost>{s.cost?.totalCostUSD !== undefined ? formatUSD(s.cost.totalCostUSD) : '—'}</td>
                       )}
                       <td className={styles.tdBar}>
                         <div className={styles.miniBarTrack}>

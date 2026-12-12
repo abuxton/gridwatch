@@ -77,3 +77,8 @@ body {
   --density-padding: 14px;
   --density-gap: 10px;
 }
+
+/* Settings → Cost: hide dollar figures (elements marked data-cost) when switched off. */
+[data-show-cost="false"] [data-cost] {
+  display: none !important;
+}

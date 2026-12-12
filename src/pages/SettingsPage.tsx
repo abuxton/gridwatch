@@ -10,6 +10,8 @@ export interface AppSettings {
   fontSize: number    // 10 – 16 (px, overrides body font-size)
   spacing: 'compact' | 'default' | 'comfortable'
   theme: 'grid' | 'programs'
+  /** Show dollar figures (Claude cost). Token counts are always shown. */
+  showCost: boolean
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -17,6 +19,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   fontSize: 13,
   spacing: 'default',
   theme: 'grid',
+  showCost: true,
 }
 
 const STORAGE_KEY = 'gridwatch-settings'
@@ -48,6 +51,8 @@ export function applySettings(s: AppSettings): void {
   document.documentElement.style.setProperty('--font-scale', String(s.fontSize / 13))
   document.documentElement.setAttribute('data-density', s.spacing)
   document.documentElement.setAttribute('data-theme', s.theme ?? 'grid')
+  // Hides every element marked data-cost (see index.css).
+  document.documentElement.setAttribute('data-show-cost', String(s.showCost !== false))
 }
 
 const ZOOM_PRESETS = [
@@ -347,6 +352,26 @@ function SettingsPage({ settings, onChange, onSessionsChanged }: Props) {
             <span className={styles.themeLabel}>PROGRAMS</span>
             <span className={styles.themeSub}>Red / Crimson</span>
           </button>
+        </div>
+      </div>
+
+      {/* Cost */}
+      <div className={styles.panel}>
+        <div className={styles.sectionTitle}>COST</div>
+        <div className={styles.description}>
+          Show Claude Code dollar figures on the Sessions, Tokens and Activity pages. Switch off to hide them, for example when screen sharing or on a subscription plan. Token counts stay visible.
+        </div>
+        <div className={styles.presetRow}>
+          {([true, false] as const).map((v) => (
+            <button
+              key={String(v)}
+              className={`${styles.presetBtn} ${styles.presetBtnWide} ${settings.showCost === v ? styles.presetBtnActive : ''}`}
+              onClick={() => update({ showCost: v })}
+              aria-pressed={settings.showCost === v}
+            >
+              {v ? 'SHOW' : 'HIDE'}
+            </button>
+          ))}
         </div>
       </div>
 

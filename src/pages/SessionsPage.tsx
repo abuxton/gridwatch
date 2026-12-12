@@ -815,8 +815,8 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
                 </div>
                 <div className={styles.metaGrid}>
                   {c.totalCostUSD !== undefined && (<>
-                    <span className={styles.metaKey}>COST</span>
-                    <span className={styles.metaVal}>{fmtUSD(c.totalCostUSD)}</span>
+                    <span className={styles.metaKey} data-cost>COST</span>
+                    <span className={styles.metaVal} data-cost>{fmtUSD(c.totalCostUSD)}</span>
                   </>)}
                   <span className={styles.metaKey}>OUTPUT</span>
                   <span className={styles.metaVal}>{c.outputTokens.toLocaleString()} tokens</span>
@@ -836,7 +836,7 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
                     <Fragment key={m.model}>
                       <span className={styles.metaKey}>{m.model}</span>
                       <span className={styles.metaVal}>
-                        {m.costUSD !== undefined ? `${fmtUSD(m.costUSD)} · ` : ''}out {m.outputTokens.toLocaleString()}
+                        {m.costUSD !== undefined && <span data-cost>{fmtUSD(m.costUSD)} · </span>}out {m.outputTokens.toLocaleString()}
                       </span>
                     </Fragment>
                   ))}

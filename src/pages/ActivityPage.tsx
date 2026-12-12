@@ -309,7 +309,7 @@ function ActivityPage({ sessions }: Props) {
           <div className={styles.statLabel}>MOST USED TOOL</div>
         </div>
         {cost.withCost + cost.withoutCost > 0 && (
-          <div className={styles.statCard} title={cost.withoutCost > 0 ? `${cost.withoutCost} Claude session(s) have no cost data` : undefined}>
+          <div className={styles.statCard} data-cost title={cost.withoutCost > 0 ? `${cost.withoutCost} Claude session(s) have no cost data` : undefined}>
             <div className={styles.statValue}>{cost.withCost > 0 ? formatUSD(cost.totalUSD) : '—'}</div>
             <div className={styles.statLabel}>{cost.withCost > 0 ? 'CLAUDE COST' : 'CLAUDE COST · NO COST DATA'}</div>
           </div>
