@@ -21,3 +21,22 @@ export interface McpServerData {
   connectionTime?: number
   enabled: boolean
 }
+
+/** A Claude Code MCP server definition. Read-only; GridWatch never starts these servers. */
+export interface ClaudeMcpServer {
+  id: string
+  name: string
+  /** user = ~/.claude.json mcpServers, local = ~/.claude.json projects[path], project = <root>/.mcp.json, plugin = <plugin>/.mcp.json */
+  scope: 'user' | 'local' | 'project' | 'plugin'
+  projectRoot?: string
+  pluginName?: string
+  type: 'stdio' | 'http' | 'sse'
+  command?: string
+  /** Secret-looking values replaced with •••• */
+  args: string[]
+  /** User info removed and query values replaced with •••• */
+  url?: string
+  /** Names only; values never leave the main process. */
+  envVars: McpEnvVar[]
+  headerNames: string[]
+}

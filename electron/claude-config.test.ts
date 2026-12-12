@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { claudeContextFiles, claudePluginRoots, listClaudeAgents, listClaudeSkills, parseAgentFrontmatter, resolveSkillFile } from './claude-config'
+import { claudeContextFiles, claudeJsonPath, claudePluginRoots, listClaudeAgents, listClaudeMcpServers, listClaudeSkills, maskMcpArgs, maskUrl, parseAgentFrontmatter, resolveSkillFile } from './claude-config'
 
 let tmp: string
 const put = (rel: string, content: string) => {
@@ -206,5 +206,67 @@ describe('resolveSkillFile', () => {
   })
   it.each([['../secret'], ['/etc/passwd'], ['other.md'], [42], ['references/../../x']])('rejects %j', (rel) => {
     expect(resolveSkillFile(dir, files, rel)).toBeNull()
+  })
+})
+
+describe('MCP masking', () => {
+  it('masks values after secret-looking flags and in --flag=value', () => {
+    expect(maskMcpArgs(['--api-key', 'abc', '--port', '8080', '--token=xyz', '--auth', 'Bearer q', '-y', 'pkg@1']))
+      .toEqual(['--api-key', '••••', '--port', '8080', '--token=••••', '--auth', '••••', '-y', 'pkg@1'])
+  })
+
+  it('masks args that look like credentials', () => {
+    expect(maskMcpArgs(['sk-ant-abc123', 'ghp_abcdef', 'AKIAABCDEFGHIJKLMNOP', 'x'.repeat(40), '@modelcontextprotocol/server-github', 'short']))
+      .toEqual(['••••', '••••', '••••', '••••', '@modelcontextprotocol/server-github', 'short'])
+  })
+
+  it('strips user info and masks every query value in URLs', () => {
+    expect(maskUrl('https://user:pass@mcp.example.dev/sse?token=abc&region=eu')).toBe('https://mcp.example.dev/sse?token=••••&region=••••')
+    expect(maskUrl('https://mcp.example.dev/mcp')).toBe('https://mcp.example.dev/mcp')
+    expect(maskUrl('not a url ?token=abc')).toBe('••••')
+  })
+})
+
+describe('claudeJsonPath', () => {
+  it('uses ~/.claude.json for the default folder and <dir>/.claude.json otherwise', () => {
+    expect(claudeJsonPath('/home/dev/.claude', '/home/dev')).toBe('/home/dev/.claude.json')
+    expect(claudeJsonPath('/custom/claude', '/home/dev')).toBe('/custom/claude/.claude.json')
+  })
+})
+
+describe('listClaudeMcpServers', () => {
+  it('lists user, local, project and plugin servers without secret values', async () => {
+    const claudeJson = put('home/.claude.json', JSON.stringify({
+      oauthAccount: { emailAddress: 'someone@example.com' },
+      mcpServers: { github: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'], env: { GITHUB_TOKEN: 'ghp_secret', LOG_LEVEL: 'info' } } },
+      projects: { [path.join(tmp, 'repo')]: { mcpServers: { db: { type: 'sse', url: 'https://db.dev/sse?key=k', headers: { Authorization: 'Bearer x' } } } } },
+    }))
+    put('repo/.mcp.json', JSON.stringify({ mcpServers: { github: { url: 'https://api.dev/mcp' } } }))
+    put('plug/.mcp.json', JSON.stringify({ docs: { command: 'docs-mcp', args: ['--api-key', 'sk-abc'] } }))
+
+    const servers = await listClaudeMcpServers({
+      claudeJsonPath: claudeJson,
+      projectRoots: [path.join(tmp, 'repo')],
+      plugins: [{ name: 'docs-kit', root: path.join(tmp, 'plug') }],
+    })
+    expect(servers.map((v) => [v.scope, v.name, v.type])).toEqual([
+      ['user', 'github', 'stdio'],
+      ['local', 'db', 'sse'],
+      ['project', 'github', 'http'],
+      ['plugin', 'docs', 'stdio'],
+    ])
+    expect(servers[0].envVars).toEqual([{ name: 'GITHUB_TOKEN', isSecret: true }, { name: 'LOG_LEVEL', isSecret: false }])
+    expect(servers[1]).toMatchObject({ url: 'https://db.dev/sse?key=••••', headerNames: ['Authorization'], projectRoot: path.join(tmp, 'repo') })
+    expect(servers[3]).toMatchObject({ args: ['--api-key', '••••'], pluginName: 'docs-kit' })
+    expect(new Set(servers.map((v) => v.id)).size).toBe(4)
+    const json = JSON.stringify(servers)
+    for (const secret of ['ghp_secret', 'Bearer x', 'sk-abc', 'someone@example.com']) expect(json).not.toContain(secret)
+  })
+
+  it('skips corrupt files and keeps the other sources', async () => {
+    const claudeJson = put('home/.claude.json', '{bad')
+    put('repo/.mcp.json', JSON.stringify({ mcpServers: { ok: { command: 'x' } } }))
+    const servers = await listClaudeMcpServers({ claudeJsonPath: claudeJson, projectRoots: [path.join(tmp, 'repo')], plugins: [] })
+    expect(servers.map((v) => v.name)).toEqual(['ok'])
   })
 })

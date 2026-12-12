@@ -1,5 +1,7 @@
 import { useState, useEffect, useCallback, useMemo, memo } from 'react'
-import type { McpServerData, McpTool } from '../types/mcp'
+import type { ClaudeMcpServer, McpServerData, McpTool } from '../types/mcp'
+import SourcePageSwitch from '../components/SourcePageSwitch'
+import ClaudeMcpView from '../components/ClaudeMcpView'
 import styles from './McpPage.module.css'
 
 /** Group tools by category prefix (e.g. jira_, confluence_) */
@@ -349,4 +351,19 @@ function McpPage({ refreshKey }: { refreshKey?: number }) {
   )
 }
 
-export default memo(McpPage)
+/** MCP page with a COPILOT / CLAUDE switch; the Copilot view above is unchanged. */
+function McpPageWithClaude({ refreshKey }: { refreshKey?: number }) {
+  const [claudeServers, setClaudeServers] = useState<ClaudeMcpServer[]>([])
+  useEffect(() => {
+    window.gridwatchAPI.getClaudeMcpServers().then(setClaudeServers).catch(() => setClaudeServers([]))
+  }, [refreshKey])
+  return (
+    <SourcePageSwitch
+      claudeCount={claudeServers.length}
+      copilot={<McpPage refreshKey={refreshKey} />}
+      claude={<ClaudeMcpView servers={claudeServers} />}
+    />
+  )
+}
+
+export default memo(McpPageWithClaude)

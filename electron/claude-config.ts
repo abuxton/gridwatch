@@ -6,6 +6,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { ClaudeAgentDef } from '../src/types/agent'
 import type { ClaudeSkillDef } from '../src/types/skill'
+import type { ClaudeMcpServer } from '../src/types/mcp'
 
 async function readNonEmpty(p: string): Promise<string | null> {
   try {
@@ -294,4 +295,114 @@ export function resolveSkillFile(dirPath: string, files: { name: string }[], rel
   const full = path.resolve(dirPath, rel)
   const back = path.relative(dirPath, full)
   return back.startsWith('..') || path.isAbsolute(back) ? null : full
+}
+
+// ── MCP servers ───────────────────────────────────────────────────────────────
+// Read-only. GridWatch never starts these servers: a project's .mcp.json comes from whatever
+// repository was cloned, so running it would execute arbitrary commands.
+
+const MASK = '••••'
+const SECRET_NAME = /token|secret|key|password|auth/i
+const CREDENTIAL = /^(sk-|ghp_|gho_|ghs_|ghu_|xox[abprs]-|glpat-|AKIA)|^[A-Za-z0-9_-]{32,}$/
+
+/** Mask secret-looking command-line values. */
+export function maskMcpArgs(args: string[]): string[] {
+  let maskNext = false
+  return args.map((arg) => {
+    if (maskNext) {
+      maskNext = false
+      return MASK
+    }
+    const kv = arg.match(/^(-{1,2}[^=]+)=(.*)$/)
+    if (kv) return SECRET_NAME.test(kv[1]) ? `${kv[1]}=${MASK}` : arg
+    if (/^-{1,2}\S/.test(arg)) {
+      maskNext = SECRET_NAME.test(arg)
+      return arg
+    }
+    return CREDENTIAL.test(arg) ? MASK : arg
+  })
+}
+
+/** Drop user info and mask every query value; unparseable URLs are masked entirely. */
+export function maskUrl(raw: string): string {
+  let u: URL
+  try { u = new URL(raw) } catch { return MASK }
+  const keys = [...new Set([...u.searchParams.keys()])]
+  return `${u.origin}${u.pathname}${keys.length ? `?${keys.map((k) => `${k}=${MASK}`).join('&')}` : ''}`
+}
+
+/** Where Claude Code keeps .claude.json: ~/.claude.json for the default folder, else inside it. */
+export function claudeJsonPath(claudeDir: string, homeDir: string): string {
+  return path.resolve(claudeDir) === path.join(path.resolve(homeDir), '.claude')
+    ? path.join(homeDir, '.claude.json')
+    : path.join(claudeDir, '.claude.json')
+}
+
+function toServer(
+  name: string,
+  raw: unknown,
+  where: { scope: ClaudeMcpServer['scope']; projectRoot?: string; pluginName?: string; key: string },
+): ClaudeMcpServer | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const d = raw as Record<string, unknown>
+  const url = typeof d.url === 'string' ? d.url : undefined
+  const type: ClaudeMcpServer['type'] = d.type === 'sse' ? 'sse' : d.type === 'stdio' ? 'stdio' : url || d.type === 'http' ? 'http' : 'stdio'
+  const env = d.env && typeof d.env === 'object' ? (d.env as Record<string, unknown>) : {}
+  const headers = d.headers && typeof d.headers === 'object' ? (d.headers as Record<string, unknown>) : {}
+  return {
+    id: createHash('sha1').update(`${where.scope}|${where.key}|${name}`).digest('hex').slice(0, 16),
+    name,
+    scope: where.scope,
+    projectRoot: where.projectRoot,
+    pluginName: where.pluginName,
+    type,
+    command: typeof d.command === 'string' ? d.command : undefined,
+    args: maskMcpArgs(Array.isArray(d.args) ? d.args.filter((a): a is string => typeof a === 'string') : []),
+    url: url ? maskUrl(url) : undefined,
+    envVars: Object.entries(env).map(([k, v]) => ({
+      name: k,
+      isSecret: SECRET_NAME.test(k) || (typeof v === 'string' && (CREDENTIAL.test(v) || v.startsWith('${'))),
+    })),
+    headerNames: Object.keys(headers),
+  }
+}
+
+function serverMap(raw: unknown): Record<string, unknown> {
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
+}
+
+/** MCP servers from .claude.json (user and local scope), projects' .mcp.json, and plugins. */
+export async function listClaudeMcpServers(opts: {
+  claudeJsonPath: string
+  projectRoots: string[]
+  plugins: { name: string; root: string }[]
+}): Promise<ClaudeMcpServer[]> {
+  const out: ClaudeMcpServer[] = []
+  const add = (servers: Record<string, unknown>, where: Parameters<typeof toServer>[2]) => {
+    for (const [name, def] of Object.entries(servers)) {
+      const s = toServer(name, def, where)
+      if (s) out.push(s)
+    }
+  }
+
+  // .claude.json also holds account data: only the two mcpServers locations are read from it.
+  const cj = serverMap(await readJson(opts.claudeJsonPath))
+  add(serverMap(cj.mcpServers), { scope: 'user', key: 'user' })
+  for (const [projectPath, proj] of Object.entries(serverMap(cj.projects))) {
+    add(serverMap(serverMap(proj).mcpServers), { scope: 'local', projectRoot: projectPath, key: projectPath })
+  }
+
+  const seenRoots = new Set<string>()
+  for (const r of opts.projectRoots) {
+    const root = path.resolve(r)
+    if (seenRoots.has(root)) continue
+    seenRoots.add(root)
+    add(serverMap(serverMap(await readJson(path.join(root, '.mcp.json'))).mcpServers), { scope: 'project', projectRoot: root, key: root })
+  }
+
+  for (const p of opts.plugins) {
+    const raw = serverMap(await readJson(path.join(p.root, '.mcp.json')))
+    add(raw.mcpServers ? serverMap(raw.mcpServers) : raw, { scope: 'plugin', pluginName: p.name, key: p.root })
+  }
+  return out
 }

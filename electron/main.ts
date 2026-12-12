@@ -10,7 +10,7 @@ import { randomUUID, createHash } from 'node:crypto'
 import type { ClaudeSettingsInfo, SessionData, SessionSummary, SessionDetail, SubagentUsage, TransferContext, TokenDataPoint, RewindSnapshot, CompactionEvent, ContextCostItem } from '../src/types/session'
 import type { ClaudeSkillDef, SkillData, SkillFile } from '../src/types/skill'
 import type { ClaudeAgentDef, CustomAgentData } from '../src/types/agent'
-import type { McpServerData, McpEnvVar, McpTool } from '../src/types/mcp'
+import type { ClaudeMcpServer, McpServerData, McpEnvVar, McpTool } from '../src/types/mcp'
 import type { LspServerData } from '../src/types/lsp'
 import type { AllowedDirectory } from '../src/types/dirs'
 import type { AutoTagRule } from '../src/types/autotag'
@@ -19,7 +19,7 @@ import { claudeMetaFile, parseClaudeMeta } from './claude-meta'
 import { isRevealAllowed } from './reveal-policy'
 import { claudeTransferContext } from './claude-context'
 import { parseGridwatchClaudeSettings, readClaudeCodeSettings, validateClaudeDir } from './claude-settings'
-import { claudeContextFiles, claudePluginRoots, listClaudeAgents, listClaudeSkills, resolveSkillFile } from './claude-config'
+import { claudeContextFiles, claudeJsonPath, claudePluginRoots, listClaudeAgents, listClaudeMcpServers, listClaudeSkills, resolveSkillFile } from './claude-config'
 import { archiveClaudeSession, deleteClaudeSession, isPidAlive, liveClaudeSessionIds } from './claude-session-files'
 import { claudeConfigDir, claudeConfigDirSource, setClaudeConfigDirOverride, claudeProjectsDir, listClaudeTranscripts, parseClaudeSubagents, parseClaudeTranscript, type ParsedClaudeSession } from './claude-sessions'
 import {
@@ -1322,6 +1322,20 @@ async function claudeProjectRoots(): Promise<string[]> {
     .map((s) => s.gitRoot || s.cwd)
     .filter((r): r is string => !!r)
 }
+
+// ── IPC: Claude Code MCP servers (read-only; never started) ───────────────────
+ipcMain.handle('claude:get-mcp-servers', async (): Promise<ClaudeMcpServer[]> => {
+  try {
+    const claudeDir = claudeConfigDir()
+    return await listClaudeMcpServers({
+      claudeJsonPath: claudeJsonPath(claudeDir, os.homedir()),
+      projectRoots: await claudeProjectRoots(),
+      plugins: await claudePluginRoots(claudeDir),
+    })
+  } catch {
+    return []
+  }
+})
 
 // ── IPC: Claude Code skills (read-only) ───────────────────────────────────────
 const claudeSkillDirs = new Map<string, { dirPath: string; files: { name: string }[] }>()

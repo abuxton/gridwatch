@@ -1,6 +1,6 @@
 import type { ClaudeSettingsInfo, SessionData, SessionSummary, SessionDetail, TransferContext } from './session';
 import type { ClaudeSkillDef, SkillData, OrchestrationConfig, OrchestrationStatus } from './skill';
-import type { McpServerData } from './mcp';
+import type { ClaudeMcpServer, McpServerData } from './mcp';
 import type { ClaudeAgentDef, CustomAgentData } from './agent';
 import type { LspServerData } from './lsp';
 import type { AllowedDirectory } from './dirs';
@@ -67,6 +67,7 @@ declare global {
       getClaudeSettings: () => Promise<ClaudeSettingsInfo>;
       getClaudeAgents: () => Promise<ClaudeAgentDef[]>;
       getClaudeSkills: () => Promise<ClaudeSkillDef[]>;
+      getClaudeMcpServers: () => Promise<ClaudeMcpServer[]>;
       getClaudeSkillFile: (id: string, rel: string) => Promise<string | null>;
       getClaudeAgentFile: (id: string) => Promise<string | null>;
       setClaudeDir: (dir: string | null) => Promise<{ ok: boolean; error?: string }>;
