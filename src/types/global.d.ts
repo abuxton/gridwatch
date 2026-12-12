@@ -42,7 +42,7 @@ declare global {
       checkForUpdate: () => Promise<{ hasUpdate: boolean; latestVersion?: string; downloadUrl?: string }>;
       openExternal: (url: string) => Promise<void>;
       showInFolder: (filePath: string) => Promise<void>;
-      openItemFolder: (type: 'session' | 'claude-session' | 'skill' | 'mcp' | 'agent' | 'lsp' | 'dirs', name: string) => Promise<void>;
+      openItemFolder: (type: 'session' | 'claude-session' | 'claude-meta' | 'skill' | 'mcp' | 'agent' | 'lsp' | 'dirs', name: string) => Promise<void>;
       saveToken: (token: string) => Promise<boolean>;
       hasToken: () => Promise<boolean>;
       analyseSession: (messages: string[]) => Promise<InsightResult>;
@@ -71,6 +71,7 @@ declare global {
       getClaudeSkillFile: (id: string, rel: string) => Promise<string | null>;
       getClaudeAgentFile: (id: string) => Promise<string | null>;
       setClaudeDir: (dir: string | null) => Promise<{ ok: boolean; error?: string }>;
+      clearClaudeMeta: () => Promise<{ ok: boolean; removed?: number; error?: string }>;
 
       // MCP
       getMcpServers: () => Promise<McpServerData[]>;

@@ -88,6 +88,10 @@ export interface ClaudeSettingsInfo {
   model?: string;
   permissionMode?: string;
   additionalDirectories: { path: string; exists: boolean }[];
+  /** Where GridWatch keeps Claude session tags, notes, pins and titles. */
+  metaDir: string;
+  /** Number of Claude sessions with GridWatch metadata. */
+  metaCount: number;
 }
 
 /** What the Transfer page can carry from a source session into a target session. */

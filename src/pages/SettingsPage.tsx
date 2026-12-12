@@ -10,6 +10,8 @@ export interface AppSettings {
   fontSize: number    // 10 – 16 (px, overrides body font-size)
   spacing: 'compact' | 'default' | 'comfortable'
   theme: 'grid' | 'programs'
+  /** Show dollar figures (Claude cost). Token counts are always shown. */
+  showCost: boolean
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -17,6 +19,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   fontSize: 13,
   spacing: 'default',
   theme: 'grid',
+  showCost: true,
 }
 
 const STORAGE_KEY = 'gridwatch-settings'
@@ -48,6 +51,8 @@ export function applySettings(s: AppSettings): void {
   document.documentElement.style.setProperty('--font-scale', String(s.fontSize / 13))
   document.documentElement.setAttribute('data-density', s.spacing)
   document.documentElement.setAttribute('data-theme', s.theme ?? 'grid')
+  // Hides every element marked data-cost (see index.css).
+  document.documentElement.setAttribute('data-show-cost', String(s.showCost !== false))
 }
 
 const ZOOM_PRESETS = [
@@ -92,6 +97,19 @@ function SettingsPage({ settings, onChange, onSessionsChanged }: Props) {
   const [claude, setClaude] = useState<ClaudeSettingsInfo | null>(null)
   const [claudeError, setClaudeError] = useState<string | null>(null)
   const [claudeBusy, setClaudeBusy] = useState(false)
+  const [confirmClearMeta, setConfirmClearMeta] = useState(false)
+  const [metaMessage, setMetaMessage] = useState<string | null>(null)
+
+  const clearClaudeMeta = async () => {
+    setConfirmClearMeta(false)
+    const r = await window.gridwatchAPI.clearClaudeMeta()
+    if (!r.ok) setClaudeError(r.error ?? 'Could not clear Claude metadata')
+    else {
+      setMetaMessage(`Cleared metadata for ${r.removed ?? 0} session${r.removed === 1 ? '' : 's'}.`)
+      loadClaude()
+      onSessionsChanged?.()
+    }
+  }
 
   const loadClaude = useCallback(() => {
     window.gridwatchAPI.getClaudeSettings().then(setClaude).catch(() => {})
@@ -350,6 +368,26 @@ function SettingsPage({ settings, onChange, onSessionsChanged }: Props) {
         </div>
       </div>
 
+      {/* Cost */}
+      <div className={styles.panel}>
+        <div className={styles.sectionTitle}>COST</div>
+        <div className={styles.description}>
+          Show Claude Code dollar figures on the Sessions, Tokens and Activity pages. Switch off to hide them, for example when screen sharing or on a subscription plan. Token counts stay visible.
+        </div>
+        <div className={styles.presetRow}>
+          {([true, false] as const).map((v) => (
+            <button
+              key={String(v)}
+              className={`${styles.presetBtn} ${styles.presetBtnWide} ${settings.showCost === v ? styles.presetBtnActive : ''}`}
+              onClick={() => update({ showCost: v })}
+              aria-pressed={settings.showCost === v}
+            >
+              {v ? 'SHOW' : 'HIDE'}
+            </button>
+          ))}
+        </div>
+      </div>
+
       {/* GitHub Token for Insights */}
       <div className={styles.panel}>
         <div className={styles.sectionTitle}>GITHUB PERSONAL ACCESS TOKEN</div>
@@ -486,6 +524,35 @@ function SettingsPage({ settings, onChange, onSessionsChanged }: Props) {
             <br />
             PERMISSION MODE · {claude.permissionMode ?? 'not set (Claude Code default)'}
           </div>
+
+          <div className={styles.description} style={{ marginTop: 12 }}>
+            GRIDWATCH METADATA · tags, notes, pins and titles you add to Claude sessions. Stored by GridWatch, not Claude Code, and not affected by RESET.
+          </div>
+          <div className={styles.dirList}>
+            <div className={styles.dirRow}>
+              <span className={styles.dirPath} title={claude.metaDir}>{claude.metaDir}</span>
+            </div>
+          </div>
+          <div className={styles.description}>
+            {claude.metaCount} session{claude.metaCount === 1 ? '' : 's'} with metadata{metaMessage ? ` · ${metaMessage}` : ''}
+          </div>
+          <button
+            className={styles.dirAddBtn}
+            onClick={() => void window.gridwatchAPI.openItemFolder('claude-meta', '').catch(() => {})}
+          >REVEAL</button>
+          {!confirmClearMeta ? (
+            <button
+              className={styles.dirAddBtn}
+              onClick={() => { setConfirmClearMeta(true); setMetaMessage(null) }}
+              disabled={claude.metaCount === 0}
+            >CLEAR CLAUDE METADATA…</button>
+          ) : (
+            <div className={styles.dirError}>
+              Delete GridWatch's tags, notes, pins and titles for {claude.metaCount} Claude session{claude.metaCount === 1 ? '' : 's'}? Claude Code's own files are not touched.
+              <button className={styles.dirAddBtn} onClick={() => void clearClaudeMeta()}>CLEAR</button>
+              <button className={styles.dirAddBtn} onClick={() => setConfirmClearMeta(false)}>CANCEL</button>
+            </div>
+          )}
 
           <div className={styles.description} style={{ marginTop: 12 }}>
             ADDITIONAL DIRECTORIES · read-only; manage them in Claude Code with /permissions
