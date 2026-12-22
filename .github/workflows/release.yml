@@ -55,7 +55,7 @@ jobs:
         run: npm ci
 
       - name: Build & package (macOS)
-        run: npm run pack:mac
+        run: npm run pack:mac -- --publish never
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CSC_IDENTITY_AUTO_DISCOVERY: false
@@ -86,7 +86,7 @@ jobs:
         run: npm ci
 
       - name: Build & package (Windows)
-        run: npm run pack:win
+        run: npm run pack:win -- --publish never
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
