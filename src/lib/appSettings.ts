@@ -12,6 +12,8 @@ export interface AppSettings {
   showCost: boolean
   /** Starting value of the ALL / COPILOT / CLAUDE filter on every page (when both are scanned). */
   defaultSource: SourceFilterValue
+  /** Activity page: clicking a heatmap day opens the light race (#21). Off by default. */
+  lightRace: boolean
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -21,6 +23,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'grid',
   showCost: true,
   defaultSource: 'all',
+  lightRace: false,
 }
 
 const STORAGE_KEY = 'gridwatch-settings'

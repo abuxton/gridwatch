@@ -21,7 +21,7 @@
 | F4 Transfer from Claude | #8 | Done (#25) |
 | F5 Claude config surfaces | #12, #13, #14, #15, #26 | Done (#33, #34; #26 decided the F7 settings) |
 | F7 Claude settings | #27, #28, #20, #29, #30, #31 | Done (#32, #35, #37) |
-| F6 Whimsy | #21 | Open, after F7 |
+| F6 Whimsy | #21 | Done (#41) |
 
 Added after this roadmap was written:
 - **F7 Claude settings**, which came out of the #26 review.

@@ -13,11 +13,15 @@ import TagFilter from '../components/TagFilter'
 import SourceFilter from '../components/SourceFilter'
 import { effectiveSourceFilter, filterBySource, filterByTags, formatUSD, sumCost, type SourceFilterValue } from '../lib/sessionStats'
 import { loadSettings } from '../lib/appSettings'
+import { sessionsOnDay } from '../lib/lightRace'
+import LightRace from '../components/LightRace'
 import { useThemeColors } from '../hooks/useThemeColors'
 import styles from './ActivityPage.module.css'
 
 interface Props {
   sessions: SessionSummary[]
+  /** Settings → LIGHT RACE: heatmap days open the race panel. */
+  lightRace?: boolean
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -102,17 +106,24 @@ interface HeatmapTooltipState {
 const HeatmapCellView = memo(function HeatmapCellView({
   dateStr,
   count,
+  selected,
   onHover,
   onLeave,
+  onSelect,
 }: {
   dateStr: string
   count: number
+  selected: boolean
   onHover: (dateStr: string, count: number, el: HTMLElement) => void
   onLeave: () => void
+  /** Set when the light race is on; days without sessions stay inert. */
+  onSelect?: (dateStr: string) => void
 }) {
+  const clickable = !!onSelect && count > 0
   return (
     <div
-      className={styles.cell}
+      className={`${styles.cell} ${clickable ? styles.cellClickable : ''} ${selected ? styles.cellSelected : ''}`}
+      onClick={clickable ? () => onSelect(dateStr) : undefined}
       style={{
         background: getCellColor(count),
         boxShadow: getCellShadow(count),
@@ -127,21 +138,25 @@ const ActivityHeatmap = memo(function ActivityHeatmap({
   cells,
   monthLabels,
   sessionCountByDay,
+  selectedDay,
+  onSelectDay,
 }: {
   cells: HeatmapCell[]
   monthLabels: { month: string; col: number }[]
   sessionCountByDay: Map<string, number>
+  selectedDay: string | null
+  onSelectDay?: (dateStr: string) => void
 }) {
   const [tooltip, setTooltip] = useState<HeatmapTooltipState | null>(null)
 
   const handleHover = useCallback((dateStr: string, count: number, el: HTMLElement) => {
     const rect = el.getBoundingClientRect()
     setTooltip({
-      text: `${count} session${count !== 1 ? 's' : ''} — ${dateStr}`,
+      text: `${count} session${count !== 1 ? 's' : ''} — ${dateStr}${onSelectDay && count > 0 ? ' · click to race' : ''}`,
       x: rect.left + rect.width / 2,
       y: rect.top - 4,
     })
-  }, [])
+  }, [onSelectDay])
   const handleLeave = useCallback(() => setTooltip(null), [])
 
   return (
@@ -175,8 +190,10 @@ const ActivityHeatmap = memo(function ActivityHeatmap({
                   key={i}
                   dateStr={cell.dateStr}
                   count={sessionCountByDay.get(cell.dateStr) || 0}
+                  selected={cell.dateStr === selectedDay}
                   onHover={handleHover}
                   onLeave={handleLeave}
+                  onSelect={onSelectDay}
                 />
               ))}
             </div>
@@ -197,7 +214,7 @@ const ActivityHeatmap = memo(function ActivityHeatmap({
   )
 })
 
-function ActivityPage({ sessions }: Props) {
+function ActivityPage({ sessions, lightRace = false }: Props) {
   const [selectedTags, setSelectedTags] = useState<Set<string>>(new Set())
   const [chosenSource, setSource] = useState<SourceFilterValue>(() => loadSettings().defaultSource)
   const source = useMemo(() => effectiveSourceFilter(chosenSource, sessions), [chosenSource, sessions])
@@ -205,6 +222,9 @@ function ActivityPage({ sessions }: Props) {
 
   const filtered = useMemo(() => filterByTags(filterBySource(sessions, source), selectedTags), [sessions, source, selectedTags])
   const cost = useMemo(() => sumCost(filtered), [filtered])
+  const [raceDay, setRaceDay] = useState<string | null>(null)
+  const closeRace = useCallback(() => setRaceDay(null), [])
+  const raceSessions = useMemo(() => (raceDay ? sessionsOnDay(filtered, raceDay) : []), [filtered, raceDay])
 
   // ── Session count by day ──────────────────────────────────
   const sessionCountByDay = useMemo(() => {
@@ -318,7 +338,14 @@ function ActivityPage({ sessions }: Props) {
         )}
       </div>
 
-      <ActivityHeatmap cells={cells} monthLabels={monthLabels} sessionCountByDay={sessionCountByDay} />
+      <ActivityHeatmap
+        cells={cells}
+        monthLabels={monthLabels}
+        sessionCountByDay={sessionCountByDay}
+        selectedDay={lightRace ? raceDay : null}
+        onSelectDay={lightRace ? setRaceDay : undefined}
+      />
+      {lightRace && raceDay && <LightRace key={raceDay} day={raceDay} sessions={raceSessions} onClose={closeRace} />}
 
       {/* ── Top Repositories ──────────────────── */}
       <div className={styles.panel}>

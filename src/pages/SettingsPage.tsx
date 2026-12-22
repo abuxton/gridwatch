@@ -379,6 +379,26 @@ function SettingsPage({ settings, onChange, onSessionsChanged }: Props) {
         </div>
       </div>
 
+      {/* Light race */}
+      <div className={styles.panel}>
+        <div className={styles.sectionTitle}>LIGHT RACE</div>
+        <div className={styles.description}>
+          Just for fun. On the Activity page, click a day on the heatmap to race that day's agents as neon light trails. Tokens, session count and recency set each racer's speed.
+        </div>
+        <div className={styles.presetRow}>
+          {([false, true] as const).map((v) => (
+            <button
+              key={String(v)}
+              className={`${styles.presetBtn} ${styles.presetBtnWide} ${settings.lightRace === v ? styles.presetBtnActive : ''}`}
+              onClick={() => update({ lightRace: v })}
+              aria-pressed={settings.lightRace === v}
+            >
+              {v ? 'ON' : 'OFF'}
+            </button>
+          ))}
+        </div>
+      </div>
+
       {/* Sources */}
       <div className={styles.panel}>
         <div className={styles.sectionTitle}>SOURCES</div>
