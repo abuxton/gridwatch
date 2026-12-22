@@ -1,4 +1,5 @@
-// Light race (Activity page, #21): one racer per agent that ran on a chosen day. Pure helpers,
+// Light race (Activity page, #21): one racer per agent that ran on a chosen day, in a
+// last-one-riding arena. Pure helpers,
 // kept apart from the canvas so they can be tested. Uses only SessionSummary data.
 
 import type { SessionSummary, SessionSource } from '../types/session'
@@ -73,34 +74,6 @@ export function buildRacers(sessions: SessionSummary[]): Racer[] {
     .slice(0, MAX_RACERS)
 }
 
-// ── Race plan ────────────────────────────────────────────────────────────────
-
-export interface Point { x: number; y: number }
-
-export interface Lane {
-  racer: Racer
-  top: number
-  startX: number
-  /** Pixels per second along x. */
-  speed: number
-  finishTime: number
-  /** Trail corners, x never decreasing; vertical jogs share an x. */
-  points: Point[]
-}
-
-export interface RacePlan {
-  lanes: Lane[]
-  laneHeight: number
-  height: number
-  startLineX: number
-  finishX: number
-  /** Seconds until the last racer finishes. */
-  duration: number
-}
-
-const LANE_HEIGHT = 30
-const MARGIN = 16
-
 /** Small seeded PRNG (mulberry32) so a replay draws the same race. */
 function rng(seed: string): () => number {
   let h = 1779033703 ^ seed.length
@@ -118,56 +91,238 @@ function rng(seed: string): () => number {
   }
 }
 
+// ── Arena ────────────────────────────────────────────────────────────────────
+// Last one riding wins. Every racer moves one cell per tick and leaves a trail; hitting a wall,
+// any trail or another racer head-on is a crash, and a crashed racer's trail is cleared. The
+// day's data sets skill, not speed: a higher score looks further ahead before turning and
+// steers to cut across the nearest rival's path, so strong racers box weak ones in.
+
+export interface Cell { x: number; y: number }
+
 /**
- * Lays out the race for a canvas `width` px wide. Higher-scoring racers get a small head start
- * and more speed, so the finishing order follows the score; the weaving is decoration only.
+ * `boxed`: hit a wall or its own trail inside a sealed pocket whose edge is mostly `by`'s trail,
+ * so `by` forced the crash.
  */
-export function planRace(racers: Racer[], width: number, seed: string): RacePlan {
-  const startLineX = MARGIN
-  const finishX = Math.max(width, 240) - MARGIN
-  const track = finishX - startLineX
-  // Lanes are shuffled by the seed so the favourite isn't always on top.
-  const order = racers.map((_, i) => i)
-  const shuffle = rng(`${seed}|lanes`)
-  for (let i = order.length - 1; i > 0; i--) {
-    const j = Math.floor(shuffle() * (i + 1));
-    [order[i], order[j]] = [order[j], order[i]]
-  }
-  const lanes = order.map((ri, i): Lane => {
-    const racer = racers[ri]
-    const top = i * LANE_HEIGHT
-    const startX = startLineX + racer.score * 0.08 * track
-    // The best score crosses the track in about 5 s, the worst in about 9 s.
-    const speed = track / (9 - 4 * racer.score)
-    const random = rng(`${seed}|${racer.id}`)
-    const mid = top + LANE_HEIGHT / 2
-    let y = mid
-    let x = startX
-    const points: Point[] = [{ x, y }]
-    while (x < finishX) {
-      x = Math.min(finishX, x + 30 + random() * 70)
-      points.push({ x, y })
-      if (x < finishX) {
-        const offset = (random() < 0.5 ? -1 : 1) * (4 + random() * 6)
-        y = Math.round(Math.min(top + LANE_HEIGHT - 5, Math.max(top + 5, mid + offset)))
-        points.push({ x, y })
-      }
-    }
-    return { racer, top, startX, speed, finishTime: (finishX - startX) / speed, points }
+export type CrashCause = { kind: 'wall' } | { kind: 'self' } | { kind: 'trail' | 'headOn' | 'boxed'; by: string }
+
+export interface ArenaRider {
+  racer: Racer
+  /** Position at each tick; path[0] is the start. Ends at the crash cell, or the last tick. */
+  path: Cell[]
+  /** Tick of the crash; null if still riding at the end. */
+  crashTick: number | null
+  cause: CrashCause | null
+  /** 1 is the winner. Crashing later places higher; ties go to the higher score. */
+  place: number
+}
+
+export interface Arena {
+  cols: number
+  rows: number
+  /** Sudden death: from this tick the walls close in one cell every `wallEvery` ticks. */
+  wallStart: number
+  wallEvery: number
+  /** Ticks simulated; the last frame to draw. */
+  ticks: number
+  riders: ArenaRider[]
+}
+
+const DIRS: Cell[] = [{ x: 1, y: 0 }, { x: 0, y: 1 }, { x: -1, y: 0 }, { x: 0, y: -1 }]
+/** A lone racer gets a short lap; a field stops here if several are still riding. */
+const SOLO_TICKS = 160
+const MAX_TICKS = 1500
+const WALL_START = 600
+const WALL_EVERY = 5
+
+/** How far the walls have closed in by `tick`. */
+export function wallInset(arena: Pick<Arena, 'wallStart' | 'wallEvery'>, tick: number): number {
+  return tick < arena.wallStart ? 0 : Math.floor((tick - arena.wallStart) / arena.wallEvery) + 1
+}
+
+/** Even spread round the arena, inset from the walls, each facing the centre. */
+function startCells(n: number, cols: number, rows: number): { cell: Cell; dir: number }[] {
+  const inset = 4
+  const w = cols - 2 * inset
+  const h = rows - 2 * inset
+  const perimeter = 2 * (w + h)
+  return Array.from({ length: n }, (_, i) => {
+    let d = ((i + 0.5) / n) * perimeter
+    let cell: Cell
+    if (d < w) cell = { x: inset + Math.floor(d), y: inset }
+    else if ((d -= w) < h) cell = { x: inset + w - 1, y: inset + Math.floor(d) }
+    else if ((d -= h) < w) cell = { x: inset + w - 1 - Math.floor(d), y: inset + h - 1 }
+    else { d -= w; cell = { x: inset, y: inset + h - 1 - Math.floor(d) } }
+    const dx = cols / 2 - cell.x
+    const dy = rows / 2 - cell.y
+    const dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 0 : 2) : (dy > 0 ? 1 : 3)
+    return { cell, dir }
   })
+}
+
+/** Whose trail most of the pocket round `start` is walled by, if the pocket is sealed. */
+function boxer(start: Cell, self: number, owner: Int16Array, cols: number, rows: number): number | null {
+  const limit = 1500
+  const seen = new Set<number>([start.y * cols + start.x])
+  const queue = [start]
+  const edge = new Map<number, number>()
+  for (let q = 0; q < queue.length; q++) {
+    if (seen.size > limit) return null
+    for (const d of DIRS) {
+      const c = { x: queue[q].x + d.x, y: queue[q].y + d.y }
+      if (c.x < 0 || c.y < 0 || c.x >= cols || c.y >= rows) continue
+      const k = c.y * cols + c.x
+      if (seen.has(k)) continue
+      const o = owner[k]
+      if (o === -1) { seen.add(k); queue.push(c) } else if (o !== self) edge.set(o, (edge.get(o) ?? 0) + 1)
+    }
+  }
+  let best: number | null = null
+  for (const [o, n] of edge) if (best === null || n > (edge.get(best) ?? 0)) best = o
+  return best
+}
+
+/** Free cells reachable from `start`, counted up to `limit`. */
+function space(start: Cell, blocked: (c: Cell) => boolean, limit: number): number {
+  const seen = new Set<number>([start.y * 10000 + start.x])
+  const queue = [start]
+  for (let q = 0; q < queue.length && seen.size < limit; q++) {
+    for (const d of DIRS) {
+      const c = { x: queue[q].x + d.x, y: queue[q].y + d.y }
+      const k = c.y * 10000 + c.x
+      if (seen.has(k) || blocked(c)) continue
+      seen.add(k)
+      queue.push(c)
+    }
+  }
+  return seen.size
+}
+
+export function simulateArena(racers: Racer[], cols: number, rows: number, seed: string): Arena {
+  const random = rng(`${seed}|arena`)
+  const owner = new Int16Array(cols * rows).fill(-1)
+  const at = (c: Cell) => c.y * cols + c.x
+  let inset = 0
+  const outside = (c: Cell) => c.x < inset || c.y < inset || c.x >= cols - inset || c.y >= rows - inset
+  const blocked = (c: Cell) => outside(c) || owner[at(c)] !== -1
+
+  // Lanes round the arena are shuffled by the seed so the favourite doesn't always start top-left.
+  const slots = startCells(racers.length, cols, rows)
+  for (let i = slots.length - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1));
+    [slots[i], slots[j]] = [slots[j], slots[i]]
+  }
+  const riders = racers.map((racer, i) => {
+    owner[at(slots[i].cell)] = i
+    return { racer, path: [slots[i].cell], dir: slots[i].dir, crashTick: null as number | null, cause: null as CrashCause | null }
+  })
+  const alive = () => riders.filter((r) => r.crashTick === null)
+  const cap = racers.length === 1 ? SOLO_TICKS : MAX_TICKS
+
+  let tick = 0
+  while (tick < cap && alive().length > (racers.length === 1 ? 0 : 1)) {
+    tick++
+    inset = racers.length > 1 ? wallInset({ wallStart: WALL_START, wallEvery: WALL_EVERY }, tick) : 0
+    const riding = alive()
+    // Cells each rider could enter next tick: moving into one risks a head-on.
+    const reach = new Map<number, number[]>()
+    riding.forEach((o, j) => {
+      const oh = o.path[o.path.length - 1]
+      for (const d of [o.dir, (o.dir + 3) % 4, (o.dir + 1) % 4]) {
+        const c = { x: oh.x + DIRS[d].x, y: oh.y + DIRS[d].y }
+        if (outside(c)) continue
+        const list = reach.get(at(c))
+        if (list) list.push(j)
+        else reach.set(at(c), [j])
+      }
+    })
+    // Choose moves.
+    const moves = riding.map((r, i) => {
+      const head = r.path[r.path.length - 1]
+      const s = r.racer.score
+      const lookahead = Math.round(40 + s * s * 560)
+      // The nearest rival, and a point just ahead of it to cut across.
+      let target: Cell | null = null
+      let best = Infinity
+      for (const o of riding) {
+        if (o === r) continue
+        const oh = o.path[o.path.length - 1]
+        const dist = Math.abs(oh.x - head.x) + Math.abs(oh.y - head.y)
+        if (dist < best) {
+          best = dist
+          const lead = 2 + Math.round(dist / 4)
+          target = { x: oh.x + DIRS[o.dir].x * lead, y: oh.y + DIRS[o.dir].y * lead }
+        }
+      }
+      const options = [r.dir, (r.dir + 3) % 4, (r.dir + 1) % 4]
+      let choice = r.dir
+      let bestValue = -Infinity
+      for (const d of options) {
+        const next = { x: head.x + DIRS[d].x, y: head.y + DIRS[d].y }
+        if (blocked(next)) continue
+        let value = space(next, blocked, lookahead) * 10
+        // Skilled riders keep out of a rival's reach and cut in further ahead instead.
+        if ((reach.get(at(next)) ?? []).some((j) => j !== i)) value -= 40 + s * 2000
+        if (target) value -= (Math.abs(target.x - next.x) + Math.abs(target.y - next.y)) * s * 6
+        // Hugging walls and trails fills space efficiently, which wins endgames.
+        value += DIRS.filter((d2) => blocked({ x: next.x + d2.x, y: next.y + d2.y })).length * s * 4
+        // Skilled riders read the closing walls and make for the middle.
+        if (racers.length > 1 && tick > WALL_START - 150) value -= (Math.abs(next.x - cols / 2) + Math.abs(next.y - rows / 2)) * s * s * 8
+        if (d === r.dir) value += 2
+        value += random() * (1 + (1 - s) * 8)
+        if (value > bestValue) { bestValue = value; choice = d }
+      }
+      return choice
+    })
+    // Resolve: walls, trails, and two heads into one cell.
+    const targets = riding.map((r, i) => {
+      const head = r.path[r.path.length - 1]
+      r.dir = moves[i]
+      return { x: head.x + DIRS[moves[i]].x, y: head.y + DIRS[moves[i]].y }
+    })
+    const crashed: number[] = []
+    riding.forEach((r, i) => {
+      const c = targets[i]
+      const self = riders.indexOf(r)
+      const sharer = targets.findIndex((t, j) => j !== i && t.x === c.x && t.y === c.y)
+      const boxedBy = () => {
+        const b = boxer(r.path[r.path.length - 1], self, owner, cols, rows)
+        return b === null ? null : riders[b].racer.id
+      }
+      if (outside(c) || owner[at(c)] === self) {
+        const by = boxedBy()
+        r.cause = by ? { kind: 'boxed', by } : { kind: outside(c) ? 'wall' : 'self' }
+      } else if (owner[at(c)] !== -1) r.cause = { kind: 'trail', by: riders[owner[at(c)]].racer.id }
+      else if (sharer !== -1) r.cause = { kind: 'headOn', by: riding[sharer].racer.id }
+      else return
+      r.path.push(c)
+      r.crashTick = tick
+      crashed.push(self)
+    })
+    riding.forEach((r, i) => {
+      if (r.crashTick === null) {
+        r.path.push(targets[i])
+        owner[at(targets[i])] = riders.indexOf(r)
+      }
+    })
+    // A crashed racer's trail goes with it.
+    for (const self of crashed) owner.forEach((o, k) => { if (o === self) owner[k] = -1 })
+  }
+
+  const order = [...riders].sort((a, b) =>
+    (b.crashTick ?? Infinity) - (a.crashTick ?? Infinity) || b.racer.score - a.racer.score)
   return {
-    lanes,
-    laneHeight: LANE_HEIGHT,
-    height: lanes.length * LANE_HEIGHT,
-    startLineX,
-    finishX,
-    duration: lanes.length ? Math.max(...lanes.map((l) => l.finishTime)) : 0,
+    cols,
+    rows,
+    wallStart: racers.length > 1 ? WALL_START : Infinity,
+    wallEvery: WALL_EVERY,
+    ticks: tick,
+    riders: riders.map((r) => ({ racer: r.racer, path: r.path, crashTick: r.crashTick, cause: r.cause, place: order.indexOf(r) + 1 })),
   }
 }
 
-/** The racer's x after `t` seconds. */
-export function progressAt(lane: Lane, plan: RacePlan, t: number): number {
-  return Math.min(plan.finishX, lane.startX + lane.speed * Math.max(0, t))
+/** The rider's position index at `tick` (clamped to its path). */
+export function headIndex(rider: ArenaRider, tick: number): number {
+  return Math.max(0, Math.min(rider.path.length - 1, Math.floor(tick)))
 }
 
 // ── Colours ──────────────────────────────────────────────────────────────────

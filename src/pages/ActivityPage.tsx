@@ -124,6 +124,7 @@ const HeatmapCellView = memo(function HeatmapCellView({
     <div
       className={`${styles.cell} ${clickable ? styles.cellClickable : ''} ${selected ? styles.cellSelected : ''}`}
       onClick={clickable ? () => onSelect(dateStr) : undefined}
+      data-date={dateStr}
       style={{
         background: getCellColor(count),
         boxShadow: getCellShadow(count),

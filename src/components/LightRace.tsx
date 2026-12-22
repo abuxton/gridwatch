@@ -1,15 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { SessionSummary } from '../types/session'
-import { buildRacers, planRace, progressAt, racerColors, type Lane, type RacePalette, type RacePlan } from '../lib/lightRace'
+import { buildRacers, headIndex, racerColors, simulateArena, wallInset, type Arena, type ArenaRider, type RacePalette } from '../lib/lightRace'
 import styles from './LightRace.module.css'
 
 interface Props {
-  /** YYYY-MM-DD; also seeds the race so a replay looks the same. */
+  /** YYYY-MM-DD; also seeds the arena so a replay plays out the same. */
   day: string
   /** Sessions created on `day`; read when the race opens. */
   sessions: SessionSummary[]
   onClose: () => void
 }
+
+const ROWS = 48
+const MAX_COLS = 200
+const TICKS_PER_SECOND = 45
+/** Ticks a crash flash lasts. */
+const BURST = 14
 
 function readPalette(): RacePalette & { grid: string; dim: string } {
   const s = getComputedStyle(document.documentElement)
@@ -37,70 +43,90 @@ function placeLabel(n: number): string {
   return `${n}${suffix}`
 }
 
-/** Draws the trail of `lane` up to x. Vertical jogs appear when the racer reaches their x. */
-function drawTrail(ctx: CanvasRenderingContext2D, lane: Lane, x: number) {
-  const pts = lane.points
-  ctx.beginPath()
-  ctx.moveTo(pts[0].x, pts[0].y)
-  let head = pts[0]
-  for (let i = 1; i < pts.length; i++) {
-    const p = pts[i - 1]
-    const q = pts[i]
-    if (q.x <= x) {
-      ctx.lineTo(q.x, q.y)
-      head = q
-    } else {
-      if (q.y === p.y && p.x < x) {
-        ctx.lineTo(x, p.y)
-        head = { x, y: p.y }
-      }
-      break
-    }
+function describeCrash(r: ArenaRider, labels: Map<string, string>): string {
+  const c = r.cause
+  if (!c) return ''
+  switch (c.kind) {
+    case 'wall': return 'hit the wall'
+    case 'self': return 'hit its own trail'
+    case 'trail': return `hit ${labels.get(c.by)}'s trail`
+    case 'boxed': return `boxed in by ${labels.get(c.by)}`
+    case 'headOn': return `head-on with ${labels.get(c.by)}`
   }
-  ctx.stroke()
-  return head
 }
 
-function drawFrame(ctx: CanvasRenderingContext2D, plan: RacePlan, colors: string[], palette: ReturnType<typeof readPalette>, width: number, t: number) {
-  ctx.clearRect(0, 0, width, plan.height)
+function drawFrame(ctx: CanvasRenderingContext2D, arena: Arena, colors: string[], palette: ReturnType<typeof readPalette>, cell: number, tick: number) {
+  const w = arena.cols * cell
+  const h = arena.rows * cell
+  ctx.clearRect(0, 0, w, h)
 
-  // Grid floor.
+  // Grid floor and arena wall.
   ctx.strokeStyle = palette.grid
   ctx.globalAlpha = 0.35
   ctx.lineWidth = 1
   ctx.beginPath()
-  for (let gx = 0.5; gx < width; gx += 15) { ctx.moveTo(gx, 0); ctx.lineTo(gx, plan.height) }
-  for (let gy = 0.5; gy < plan.height; gy += 15) { ctx.moveTo(0, gy); ctx.lineTo(width, gy) }
+  for (let gx = 0; gx <= arena.cols; gx += 4) { ctx.moveTo(gx * cell + 0.5, 0); ctx.lineTo(gx * cell + 0.5, h) }
+  for (let gy = 0; gy <= arena.rows; gy += 4) { ctx.moveTo(0, gy * cell + 0.5); ctx.lineTo(w, gy * cell + 0.5) }
   ctx.stroke()
   ctx.globalAlpha = 1
-
-  // Start and finish lines.
-  ctx.strokeStyle = palette.dim
-  ctx.setLineDash([3, 4])
-  ctx.beginPath()
-  ctx.moveTo(plan.startLineX + 0.5, 0)
-  ctx.lineTo(plan.startLineX + 0.5, plan.height)
-  ctx.stroke()
-  ctx.setLineDash([])
-  for (let y = 0; y < plan.height; y += 6) {
-    ctx.fillStyle = (y / 6) % 2 === 0 ? palette.text : palette.grid
-    ctx.fillRect(plan.finishX, y, 4, 6)
+  // Sudden death: shade the closed-off border and draw the wall where it now stands.
+  const inset = Math.min(wallInset(arena, tick), Math.floor(Math.min(arena.cols, arena.rows) / 2))
+  if (inset > 0) {
+    const ix = inset * cell
+    ctx.fillStyle = palette.grid
+    ctx.globalAlpha = 0.6
+    ctx.fillRect(0, 0, w, ix)
+    ctx.fillRect(0, h - ix, w, ix)
+    ctx.fillRect(0, ix, ix, h - 2 * ix)
+    ctx.fillRect(w - ix, ix, ix, h - 2 * ix)
+    ctx.globalAlpha = 1
+    ctx.strokeStyle = palette.orange
+    ctx.shadowColor = palette.orange
+    ctx.shadowBlur = 10
+    ctx.lineWidth = 2
+    ctx.strokeRect(ix, ix, w - 2 * ix, h - 2 * ix)
+    ctx.shadowBlur = 0
+  } else {
+    ctx.strokeStyle = palette.dim
+    ctx.lineWidth = 1
+    ctx.strokeRect(0.5, 0.5, w - 1, h - 1)
   }
 
-  // Trails and heads.
-  plan.lanes.forEach((lane, i) => {
+  const centre = (i: number) => i * cell + cell / 2
+  arena.riders.forEach((r, i) => {
     const color = colors[i]
-    const x = progressAt(lane, plan, t)
+    const crashed = r.crashTick !== null && tick >= r.crashTick
+    const since = crashed ? tick - (r.crashTick as number) : 0
+    // A crashed rider's trail flickers out over the burst, as it is cleared from the arena.
+    if (crashed && since >= BURST) return
+    const end = headIndex(r, tick)
+    ctx.globalAlpha = crashed ? Math.max(0, 1 - since / BURST) * (since % 4 < 2 ? 1 : 0.4) : 1
     ctx.strokeStyle = color
-    ctx.lineWidth = 2
+    ctx.lineWidth = Math.max(2, cell * 0.45)
     ctx.lineJoin = 'miter'
+    ctx.lineCap = 'square'
     ctx.shadowColor = color
     ctx.shadowBlur = 8
-    const head = drawTrail(ctx, lane, x)
-    ctx.shadowBlur = 14
-    ctx.fillStyle = '#ffffff'
-    ctx.fillRect(head.x - 3, head.y - 3, 6, 6)
+    ctx.beginPath()
+    ctx.moveTo(centre(r.path[0].x), centre(r.path[0].y))
+    for (let k = 1; k <= end; k++) ctx.lineTo(centre(r.path[k].x), centre(r.path[k].y))
+    ctx.stroke()
+    const head = r.path[end]
+    if (!crashed) {
+      ctx.shadowBlur = 14
+      ctx.fillStyle = '#ffffff'
+      const size = Math.max(4, cell * 0.9)
+      ctx.fillRect(centre(head.x) - size / 2, centre(head.y) - size / 2, size, size)
+    } else {
+      // Crash flash: an expanding ring at the impact cell.
+      ctx.shadowBlur = 16
+      ctx.lineWidth = 2
+      ctx.beginPath()
+      ctx.arc(centre(head.x), centre(head.y), cell * (1 + since * 0.6), 0, Math.PI * 2)
+      ctx.stroke()
+    }
     ctx.shadowBlur = 0
+    ctx.globalAlpha = 1
   })
 }
 
@@ -112,14 +138,14 @@ export default function LightRace({ day, sessions, onClose }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const [width, setWidth] = useState(0)
   const [run, setRun] = useState(0)
-  const [places, setPlaces] = useState<Map<string, number>>(new Map())
+  const [tick, setTick] = useState(0)
   const reduced = useMemo(() => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false, [])
 
-  const plan = useMemo(() => planRace(racers, width, day), [racers, width, day])
-  const finishOrder = useMemo(
-    () => new Map([...plan.lanes].sort((a, b) => a.finishTime - b.finishTime).map((l, i) => [l.racer.id, i + 1])),
-    [plan],
-  )
+  const cols = Math.min(MAX_COLS, Math.max(40, Math.floor(width / 9)))
+  const arena = useMemo(() => (width > 0 && racers.length ? simulateArena(racers, cols, ROWS, day) : null), [racers, cols, day, width])
+  const cell = arena ? width / arena.cols : 0
+  const labels = useMemo(() => new Map(racers.map((r) => [r.id, r.label])), [racers])
+  const colors = useMemo(() => (arena ? racerColors(arena.riders.map((r) => r.racer), readPalette()) : []), [arena])
 
   useEffect(() => {
     const el = wrapRef.current
@@ -137,41 +163,40 @@ export default function LightRace({ day, sessions, onClose }: Props) {
 
   useEffect(() => {
     const canvas = canvasRef.current
-    if (!canvas || width === 0 || plan.lanes.length === 0) return
+    if (!canvas || !arena) return
     const dpr = window.devicePixelRatio || 1
-    canvas.width = width * dpr
-    canvas.height = plan.height * dpr
+    canvas.width = arena.cols * cell * dpr
+    canvas.height = arena.rows * cell * dpr
     const ctx = canvas.getContext('2d')
     if (!ctx) return
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     const palette = readPalette()
-    const colors = racerColors(plan.lanes.map((l) => l.racer), palette)
+    const last = arena.ticks + BURST
 
     if (reduced) {
-      drawFrame(ctx, plan, colors, palette, width, plan.duration)
-      setPlaces(finishOrder)
+      drawFrame(ctx, arena, colors, palette, cell, last)
+      setTick(last)
       return
     }
 
-    setPlaces(new Map())
     let frame = 0
-    let done = 0
+    let shown = -1
     const start = performance.now()
-    const tick = (now: number) => {
-      const t = (now - start) / 1000
-      drawFrame(ctx, plan, colors, palette, width, t)
-      const crossed = plan.lanes.filter((l) => l.finishTime <= t).length
-      if (crossed !== done) {
-        done = crossed
-        setPlaces(new Map([...finishOrder].filter(([, place]) => place <= crossed)))
-      }
-      if (t < plan.duration) frame = requestAnimationFrame(tick)
+    const step = (now: number) => {
+      const t = Math.min(last, Math.floor(((now - start) / 1000) * TICKS_PER_SECOND))
+      drawFrame(ctx, arena, colors, palette, cell, t)
+      // The results list only changes when someone crashes, so only re-render then.
+      const crashes = arena.riders.filter((r) => r.crashTick !== null && r.crashTick <= t).length
+      if (crashes !== shown || t === last) { shown = crashes; setTick(t) }
+      if (t < last) frame = requestAnimationFrame(step)
     }
-    frame = requestAnimationFrame(tick)
+    setTick(0)
+    frame = requestAnimationFrame(step)
     return () => cancelAnimationFrame(frame)
-  }, [plan, width, run, reduced, finishOrder])
+  }, [arena, cell, colors, run, reduced])
 
-  const laneColors = useMemo(() => racerColors(plan.lanes.map((l) => l.racer), readPalette()), [plan])
+  const finished = !!arena && tick >= arena.ticks
+  const standings = arena ? [...arena.riders].sort((a, b) => a.place - b.place) : []
 
   return (
     <div className={styles.panel}>
@@ -183,37 +208,35 @@ export default function LightRace({ day, sessions, onClose }: Props) {
         </div>
       </div>
       <div className={styles.note}>
-        One racer per agent that ran this day. Speed and head start come from tokens, session count and how recently it ran.
+        Last one riding wins. One racer per agent that ran this day; tokens, session count and recency set its skill, so stronger agents look further ahead and cut rivals off. If it drags on, the walls close in.
       </div>
       {racers.length === 0 ? (
         <div className={styles.empty}>NO SESSIONS THIS DAY</div>
       ) : (
-        <div className={styles.track}>
-          <div className={styles.names}>
-            {plan.lanes.map((lane, i) => (
-              <div key={lane.racer.id} className={styles.name} style={{ height: plan.laneHeight, color: laneColors[i] }}
-                title={`${lane.racer.label}: ${lane.racer.sessions} session${lane.racer.sessions === 1 ? '' : 's'}, ${lane.racer.tokens.toLocaleString()} peak tokens`}>
-                <span className={styles.nameLabel}>{lane.racer.label}</span>
-                <span className={`${styles.source} ${lane.racer.source === 'claude' ? styles.sourceClaude : ''}`}>{lane.racer.source === 'claude' ? 'CLAUDE' : 'COPILOT'}</span>
-                <span className={styles.meta}>{lane.racer.sessions}× · {formatTokens(lane.racer.tokens)}</span>
-              </div>
-            ))}
-          </div>
+        <>
           <div ref={wrapRef} className={styles.canvasWrap}>
-            <canvas ref={canvasRef} className={styles.canvas} style={{ height: plan.height }} role="img"
-              aria-label={`Light race for ${day}: ${[...finishOrder].map(([id, p]) => `${placeLabel(p)} ${plan.lanes.find((l) => l.racer.id === id)?.racer.label}`).join(', ')}`} />
+            <canvas ref={canvasRef} className={styles.canvas} style={{ height: arena ? arena.rows * cell : 0 }} role="img"
+              aria-label={`Light race for ${day}: ${standings.map((r) => `${placeLabel(r.place)} ${r.racer.label}`).join(', ')}`} />
           </div>
-          <div className={styles.places}>
-            {plan.lanes.map((lane) => {
-              const place = places.get(lane.racer.id)
+          <div className={styles.riders}>
+            {arena && arena.riders.map((r, i) => {
+              const out = r.crashTick !== null && tick >= r.crashTick
+              const won = finished && r.place === 1
               return (
-                <div key={lane.racer.id} className={`${styles.place} ${place === 1 ? styles.placeFirst : ''}`} style={{ height: plan.laneHeight }}>
-                  {place ? placeLabel(place) : ''}
+                <div key={r.racer.id} className={`${styles.rider} ${out ? styles.riderOut : ''} ${won ? styles.riderWon : ''}`}
+                  title={`${r.racer.label}: ${r.racer.sessions} session${r.racer.sessions === 1 ? '' : 's'}, ${r.racer.tokens.toLocaleString()} peak tokens`}>
+                  <span className={styles.swatch} style={{ background: colors[i], boxShadow: `0 0 6px ${colors[i]}` }} />
+                  <span className={styles.nameLabel} style={{ color: colors[i] }}>{r.racer.label}</span>
+                  <span className={`${styles.source} ${r.racer.source === 'claude' ? styles.sourceClaude : ''}`}>{r.racer.source === 'claude' ? 'CLAUDE' : 'COPILOT'}</span>
+                  <span className={styles.meta}>{r.racer.sessions}× · {formatTokens(r.racer.tokens)}</span>
+                  <span className={styles.status}>
+                    {won ? 'WINNER' : out ? `${placeLabel(r.place)} · ${describeCrash(r, labels)}` : finished ? placeLabel(r.place) : 'RIDING'}
+                  </span>
                 </div>
               )
             })}
           </div>
-        </div>
+        </>
       )}
     </div>
   )

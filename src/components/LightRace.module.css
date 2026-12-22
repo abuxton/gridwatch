@@ -54,28 +54,48 @@
   letter-spacing: 1px;
 }
 
-.track {
-  display: grid;
-  grid-template-columns: minmax(140px, 220px) 1fr 44px;
-  align-items: start;
+.canvasWrap {
+  min-width: 0;
   background: var(--tron-bg);
   border: 1px solid var(--tron-border);
 }
 
-.names,
-.places {
-  display: flex;
-  flex-direction: column;
+.canvas {
+  display: block;
+  width: 100%;
 }
 
-.name {
+.riders {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: 4px 16px;
+  margin-top: 12px;
+}
+
+.rider {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 0 8px;
   font-size: calc(10 * var(--font-scale, 1) * 1px);
   white-space: nowrap;
   overflow: hidden;
+  padding: 3px 0;
+}
+
+.riderOut {
+  opacity: 0.55;
+}
+
+.riderWon .status {
+  color: var(--tron-orange);
+  text-shadow: var(--tron-glow-orange);
+  font-weight: 700;
+}
+
+.swatch {
+  width: 10px;
+  height: 10px;
+  flex-shrink: 0;
 }
 
 .nameLabel {
@@ -99,31 +119,14 @@
 }
 
 .meta {
-  margin-left: auto;
   color: var(--tron-text-dim);
   flex-shrink: 0;
 }
 
-.canvasWrap {
-  min-width: 0;
-}
-
-.canvas {
-  display: block;
-  width: 100%;
-}
-
-.place {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: calc(10 * var(--font-scale, 1) * 1px);
+.status {
+  margin-left: auto;
   color: var(--tron-text);
   letter-spacing: 1px;
-}
-
-.placeFirst {
-  color: var(--tron-orange);
-  text-shadow: var(--tron-glow-orange);
-  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
