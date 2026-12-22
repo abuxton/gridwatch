@@ -127,6 +127,15 @@
   opacity: 0.8;
 }
 
+.cellClickable {
+  cursor: pointer;
+}
+
+.cellSelected {
+  outline: 1px solid var(--tron-orange);
+  outline-offset: 1px;
+}
+
 .tooltip {
   position: fixed;
   background: var(--tron-panel);

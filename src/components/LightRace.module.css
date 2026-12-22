@@ -1,0 +1,129 @@
+.panel {
+  background: var(--tron-panel);
+  border: 1px solid var(--tron-cyan);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--tron-cyan) 20%, transparent);
+  padding: 16px 20px 20px;
+  margin-bottom: 16px;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.title {
+  font-size: calc(12 * var(--font-scale, 1) * 1px);
+  letter-spacing: 3px;
+  color: var(--tron-cyan);
+  text-shadow: var(--tron-glow-cyan);
+  font-weight: 700;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+}
+
+.btn {
+  background: transparent;
+  border: 1px solid var(--tron-border);
+  color: var(--tron-text);
+  font-family: inherit;
+  font-size: calc(10 * var(--font-scale, 1) * 1px);
+  letter-spacing: 1px;
+  padding: 5px 10px;
+  cursor: pointer;
+}
+
+.btn:hover {
+  border-color: var(--tron-cyan);
+  color: var(--tron-cyan);
+}
+
+.note {
+  margin: 8px 0 14px;
+  font-size: calc(10 * var(--font-scale, 1) * 1px);
+  color: var(--tron-text-dim);
+}
+
+.empty {
+  color: var(--tron-text-dim);
+  font-size: 11px;
+  letter-spacing: 1px;
+}
+
+.track {
+  display: grid;
+  grid-template-columns: minmax(140px, 220px) 1fr 44px;
+  align-items: start;
+  background: var(--tron-bg);
+  border: 1px solid var(--tron-border);
+}
+
+.names,
+.places {
+  display: flex;
+  flex-direction: column;
+}
+
+.name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  font-size: calc(10 * var(--font-scale, 1) * 1px);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.nameLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 700;
+}
+
+.source {
+  font-size: 8px;
+  letter-spacing: 1px;
+  padding: 0 3px;
+  border: 1px solid var(--tron-blue);
+  color: var(--tron-blue);
+  flex-shrink: 0;
+}
+
+.sourceClaude {
+  border-color: var(--tron-yellow);
+  color: var(--tron-yellow);
+}
+
+.meta {
+  margin-left: auto;
+  color: var(--tron-text-dim);
+  flex-shrink: 0;
+}
+
+.canvasWrap {
+  min-width: 0;
+}
+
+.canvas {
+  display: block;
+  width: 100%;
+}
+
+.place {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: calc(10 * var(--font-scale, 1) * 1px);
+  color: var(--tron-text);
+  letter-spacing: 1px;
+}
+
+.placeFirst {
+  color: var(--tron-orange);
+  text-shadow: var(--tron-glow-orange);
+  font-weight: 700;
+}

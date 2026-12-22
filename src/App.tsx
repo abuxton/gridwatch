@@ -186,7 +186,7 @@ function App() {
     switch (activePage) {
       case 'sessions': return <SessionsPage sessions={sessions} onSessionRenamed={load} />
       case 'tokens': return <Suspense fallback={pageFallback}><TokensPage sessions={sessions} /></Suspense>
-      case 'activity': return <Suspense fallback={pageFallback}><ActivityPage sessions={sessions} /></Suspense>
+      case 'activity': return <Suspense fallback={pageFallback}><ActivityPage sessions={sessions} lightRace={appSettings.lightRace} /></Suspense>
       case 'skills': return <Suspense fallback={pageFallback}><SkillsPage refreshKey={refreshKey} onNavigateToAgent={navigateToAgent} focusSkill={focusSkill} onFocusHandled={clearFocusSkill} /></Suspense>
       case 'graph': return <Suspense fallback={<div className={styles.loading}>LOADING GRAPH…</div>}><SkillGraphPage refreshKey={refreshKey} onNavigateToSkill={navigateToSkill} onNavigateToAgent={navigateToAgent} /></Suspense>
       case 'mcp': return <McpPage refreshKey={refreshKey} />
