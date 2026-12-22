@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, memo } from 'react'
 import type { AllowedDirectory } from '../types/dirs'
 import type { AutoTagRule } from '../types/autotag'
 import type { ClaudeSettingsInfo } from '../types/session'
+import type { SourceFilterValue } from '../lib/sessionStats'
 import TagInput from '../components/TagInput'
 import styles from './SettingsPage.module.css'
 
@@ -12,6 +13,8 @@ export interface AppSettings {
   theme: 'grid' | 'programs'
   /** Show dollar figures (Claude cost). Token counts are always shown. */
   showCost: boolean
+  /** Starting value of the ALL / COPILOT / CLAUDE filter on every page (when both are scanned). */
+  defaultSource: SourceFilterValue
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -20,6 +23,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   spacing: 'default',
   theme: 'grid',
   showCost: true,
+  defaultSource: 'all',
 }
 
 const STORAGE_KEY = 'gridwatch-settings'
@@ -117,6 +121,22 @@ function SettingsPage({ settings, onChange, onSessionsChanged }: Props) {
 
   useEffect(() => { loadClaude() }, [loadClaude])
 
+  const [sources, setSources] = useState<{ copilot: boolean; claude: boolean } | null>(null)
+  const [sourcesError, setSourcesError] = useState<string | null>(null)
+
+  useEffect(() => { window.gridwatchAPI.getSources().then(setSources).catch(() => {}) }, [])
+
+  const changeSources = async (patch: Partial<{ copilot: boolean; claude: boolean }>) => {
+    if (!sources) return
+    const next = { ...sources, ...patch }
+    setSourcesError(null)
+    const r = await window.gridwatchAPI.setSources(next)
+    if (!r.ok) { setSourcesError(r.error ?? 'Could not change the sources'); return }
+    setSources(next)
+    loadClaude()
+    onSessionsChanged?.()
+  }
+
   const changeClaudeDir = async (dir: string | null) => {
     setClaudeBusy(true)
     setClaudeError(null)
@@ -153,6 +173,26 @@ function SettingsPage({ settings, onChange, onSessionsChanged }: Props) {
   const [ruleError, setRuleError] = useState<string | null>(null)
 
   useEffect(() => { window.gridwatchAPI.hasToken().then(setHasToken) }, [])
+
+  const [ai, setAi] = useState<{ provider: 'github' | 'anthropic'; hasAnthropicKey: boolean } | null>(null)
+  const [anthropicKeyInput, setAnthropicKeyInput] = useState('')
+  const [aiError, setAiError] = useState<string | null>(null)
+  useEffect(() => { window.gridwatchAPI.getAiSettings().then(setAi).catch(() => {}) }, [])
+
+  const changeProvider = async (provider: 'github' | 'anthropic') => {
+    setAiError(null)
+    const r = await window.gridwatchAPI.setAiProvider(provider)
+    if (!r.ok) setAiError(r.error ?? 'Could not change the provider')
+    else setAi((prev) => (prev ? { ...prev, provider } : prev))
+  }
+
+  const saveAnthropicKey = async (key: string) => {
+    setAiError(null)
+    const ok = await window.gridwatchAPI.saveAnthropicKey(key)
+    if (!ok) { setAiError('Could not save the key: encryption is not available on this system'); return }
+    setAnthropicKeyInput('')
+    setAi((prev) => (prev ? { ...prev, hasAnthropicKey: !!key } : prev))
+  }
 
   const loadDirs = useCallback(async () => {
     try {
@@ -386,6 +426,113 @@ function SettingsPage({ settings, onChange, onSessionsChanged }: Props) {
             </button>
           ))}
         </div>
+      </div>
+
+      {/* Sources */}
+      <div className={styles.panel}>
+        <div className={styles.sectionTitle}>SOURCES</div>
+        <div className={styles.description}>
+          Which CLIs GridWatch reads sessions from. A source that is off isn't scanned at all, and its sessions disappear from every page. At least one stays on.
+        </div>
+        {sourcesError && (
+          <div className={styles.dirError}>
+            {sourcesError}
+            <button className={styles.dirErrorDismiss} onClick={() => setSourcesError(null)} aria-label="Dismiss error">×</button>
+          </div>
+        )}
+        {([['copilot', 'SCAN COPILOT SESSIONS'], ['claude', 'SCAN CLAUDE CODE SESSIONS']] as const).map(([key, label]) => (
+          <div key={key}>
+            <div className={styles.description}>{label}</div>
+            <div className={styles.presetRow} role="group" aria-label={label}>
+              {([true, false] as const).map((v) => {
+                // The last source that is on can't be switched off.
+                const other = key === 'copilot' ? 'claude' : 'copilot'
+                const blocked = !v && !!sources && !sources[other]
+                return (
+                  <button
+                    key={String(v)}
+                    className={`${styles.presetBtn} ${styles.presetBtnWide} ${sources?.[key] === v ? styles.presetBtnActive : ''}`}
+                    onClick={() => changeSources({ [key]: v })}
+                    disabled={!sources || blocked}
+                    title={blocked ? 'At least one source must stay on' : undefined}
+                    aria-pressed={sources?.[key] === v}
+                  >
+                    {v ? 'ON' : 'OFF'}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        ))}
+        <div className={styles.description}>
+          DEFAULT FILTER: where the ALL / COPILOT / CLAUDE filter starts on each page. Only applies when both sources are on.
+        </div>
+        <div className={styles.presetRow} role="group" aria-label="Default source filter">
+          {(['all', 'copilot', 'claude'] as const).map((v) => (
+            <button
+              key={v}
+              className={`${styles.presetBtn} ${styles.presetBtnWide} ${settings.defaultSource === v ? styles.presetBtnActive : ''}`}
+              onClick={() => update({ defaultSource: v })}
+              disabled={!sources?.copilot || !sources?.claude}
+              aria-pressed={settings.defaultSource === v}
+            >
+              {v.toUpperCase()}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* AI provider for Insights and Transfer summaries */}
+      <div className={styles.panel}>
+        <div className={styles.sectionTitle}>AI PROVIDER</div>
+        <div className={styles.description}>
+          Used by Insights and the Transfer page's AI summary. Both providers get the same prompts.
+        </div>
+        {aiError && (
+          <div className={styles.dirError}>
+            {aiError}
+            <button className={styles.dirErrorDismiss} onClick={() => setAiError(null)} aria-label="Dismiss error">×</button>
+          </div>
+        )}
+        <div className={styles.presetRow} role="group" aria-label="AI provider">
+          {([['github', 'GITHUB MODELS'], ['anthropic', 'ANTHROPIC']] as const).map(([v, label]) => (
+            <button
+              key={v}
+              className={`${styles.presetBtn} ${styles.presetBtnWide} ${ai?.provider === v ? styles.presetBtnActive : ''}`}
+              onClick={() => changeProvider(v)}
+              disabled={!ai}
+              aria-pressed={ai?.provider === v}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {ai?.provider === 'anthropic' && (
+          <>
+            <div className={styles.description}>
+              Uses Claude Opus 5.5. Sign in with <code style={{ color: 'var(--tron-cyan)', fontSize: 'inherit' }}>ant auth login</code> (no key needed), or paste an API key from the <a href="https://platform.claude.com/settings/keys" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--tron-cyan)' }}>Claude Console</a>. A saved key is used first, then ANTHROPIC_API_KEY, then the sign-in. The key is stored encrypted and never leaves the main process.
+            </div>
+            <div className={styles.apiKeyRow}>
+              <input
+                className={styles.apiKeyInput}
+                type="password"
+                placeholder={ai.hasAnthropicKey ? '••••••••••••••••' : 'sk-ant-... (optional)'}
+                value={anthropicKeyInput}
+                onChange={(e) => setAnthropicKeyInput(e.target.value)}
+                onBlur={() => { if (anthropicKeyInput.trim()) saveAnthropicKey(anthropicKeyInput) }}
+                onKeyDown={(e) => { if (e.key === 'Enter' && anthropicKeyInput.trim()) saveAnthropicKey(anthropicKeyInput) }}
+                spellCheck={false}
+                autoComplete="off"
+              />
+              {ai.hasAnthropicKey && (
+                <button className={styles.apiKeyClear} onClick={() => saveAnthropicKey('')}>
+                  CLEAR
+                </button>
+              )}
+            </div>
+            {ai.hasAnthropicKey && <div className={styles.apiKeyStatus}>✓ KEY SAVED</div>}
+          </>
+        )}
       </div>
 
       {/* GitHub Token for Insights */}

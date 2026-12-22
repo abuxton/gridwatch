@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { SessionSummary } from '../types/session'
-import { claudeAgentGroups, filterBySource, sourcesPresent, sumCost } from './sessionStats'
+import { claudeAgentGroups, effectiveSourceFilter, filterBySource, sourcesPresent, sumCost, type SourceFilterValue } from './sessionStats'
 
 let n = 0
 function session(over: Partial<SessionSummary>): SessionSummary {
@@ -20,6 +20,21 @@ describe('filterBySource', () => {
   it('keeps everything for all', () => expect(filterBySource(items, 'all')).toHaveLength(2))
   it('keeps only the chosen source', () => {
     expect(filterBySource(items, 'claude').map((s) => s.source)).toEqual(['claude'])
+  })
+})
+
+describe('effectiveSourceFilter', () => {
+  const both = [session({ source: 'copilot' }), session({ source: 'claude' })]
+  it('keeps the chosen filter when both sources have sessions', () => {
+    expect(effectiveSourceFilter('claude', both)).toBe('claude')
+    expect(effectiveSourceFilter('all', both)).toBe('all')
+  })
+  it('falls back to all when only one source has sessions, so a hidden filter never filters', () => {
+    expect(effectiveSourceFilter('claude', [session({ source: 'copilot' })])).toBe('all')
+    expect(effectiveSourceFilter('copilot', [])).toBe('all')
+  })
+  it('treats an unknown saved value as all', () => {
+    expect(effectiveSourceFilter('bogus' as SourceFilterValue, both)).toBe('all')
   })
 })
 

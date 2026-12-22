@@ -35,6 +35,11 @@ contextBridge.exposeInMainWorld('gridwatchAPI', {
   openItemFolder: (type: string, name: string) => ipcRenderer.invoke('app:open-item-folder', type, name),
   saveToken: (token: string) => ipcRenderer.invoke('app:save-token', token),
   hasToken: () => ipcRenderer.invoke('app:has-token'),
+  getSources: () => ipcRenderer.invoke('app:get-sources'),
+  getAiSettings: () => ipcRenderer.invoke('ai:get-settings'),
+  setAiProvider: (provider: 'github' | 'anthropic') => ipcRenderer.invoke('ai:set-provider', provider),
+  saveAnthropicKey: (key: string) => ipcRenderer.invoke('ai:save-anthropic-key', key),
+  setSources: (sources: { copilot: boolean; claude: boolean }) => ipcRenderer.invoke('app:set-sources', sources),
   analyseSession: (messages: string[]) =>
     ipcRenderer.invoke('insights:analyse', messages),
 

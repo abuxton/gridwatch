@@ -45,6 +45,11 @@ declare global {
       openItemFolder: (type: 'session' | 'claude-session' | 'claude-meta' | 'skill' | 'mcp' | 'agent' | 'lsp' | 'dirs', name: string) => Promise<void>;
       saveToken: (token: string) => Promise<boolean>;
       hasToken: () => Promise<boolean>;
+      getSources: () => Promise<{ copilot: boolean; claude: boolean }>;
+      getAiSettings: () => Promise<{ provider: 'github' | 'anthropic'; hasAnthropicKey: boolean }>;
+      setAiProvider: (provider: 'github' | 'anthropic') => Promise<{ ok: boolean; error?: string }>;
+      saveAnthropicKey: (key: string) => Promise<boolean>;
+      setSources: (sources: { copilot: boolean; claude: boolean }) => Promise<{ ok: boolean; error?: string }>;
       analyseSession: (messages: string[]) => Promise<InsightResult>;
 
       // Skills

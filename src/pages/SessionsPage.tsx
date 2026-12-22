@@ -2,7 +2,8 @@ import { Fragment, useState, useEffect, useRef, useMemo, memo } from 'react'
 import type { MouseEvent as ReactMouseEvent } from 'react'
 import type { SessionSummary, SessionDetail } from '../types/session'
 import SourceFilter from '../components/SourceFilter'
-import type { SourceFilterValue } from '../lib/sessionStats'
+import { effectiveSourceFilter, type SourceFilterValue } from '../lib/sessionStats'
+import { loadSettings } from './SettingsPage'
 import TagInput from '../components/TagInput'
 import ClampedText from '../components/ClampedText'
 import styles from './SessionsPage.module.css'
@@ -76,7 +77,8 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
   const [selectedTags, setSelectedTags] = useState<Set<string>>(new Set())
   const [showTagFilter, setShowTagFilter] = useState(false)
   const [typeFilter, setTypeFilter] = useState<'all' | 'research' | 'review' | 'coding'>('all')
-  const [sourceFilter, setSourceFilter] = useState<SourceFilterValue>('all')
+  const [chosenSource, setSourceFilter] = useState<SourceFilterValue>(() => loadSettings().defaultSource)
+  const sourceFilter = useMemo(() => effectiveSourceFilter(chosenSource, sessions), [chosenSource, sessions])
   const [page, setPage] = useState(0)
   const [isRenaming, setIsRenaming] = useState(false)
   const [renameValue, setRenameValue] = useState('')
@@ -392,7 +394,7 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
               </button>
             ))}
           </div>
-          <SourceFilter sessions={sessions} value={sourceFilter} onChange={setSourceFilter} />
+          <SourceFilter sessions={sessions} value={chosenSource} onChange={setSourceFilter} />
         </div>
         {showTagFilter && allTags.length > 0 && (
           <div className={styles.tagFilterPanel}>
