@@ -1902,7 +1902,7 @@ function checkForUpdate(): Promise<{ hasUpdate: boolean; latestVersion?: string;
 
     const options = {
       hostname: 'api.github.com',
-      path: '/repos/faesel/gridwatch/releases/latest',
+      path: '/repos/abuxton/gridwatch/releases/latest',
       headers: { 'User-Agent': `GridWatch/${currentVersion}` },
     }
 
@@ -1927,7 +1927,7 @@ function checkForUpdate(): Promise<{ hasUpdate: boolean; latestVersion?: string;
           resolve({
             hasUpdate,
             latestVersion: latestTag,
-            downloadUrl: release.html_url || `https://github.com/faesel/gridwatch/releases/tag/v${latestTag}`,
+            downloadUrl: release.html_url || `https://github.com/abuxton/gridwatch/releases/tag/v${latestTag}`,
           })
         } catch {
           resolve({ hasUpdate: false })

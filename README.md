@@ -277,7 +277,7 @@ If Claude Code is installed, its sessions appear alongside Copilot sessions with
 
 | Request      | Endpoint                                                       | When             |
 | ------------ | -------------------------------------------------------------- | ---------------- |
-| Update check | `api.github.com/repos/faesel/gridwatch/releases/latest`       | On startup only  |
+| Update check | `api.github.com/repos/abuxton/gridwatch/releases/latest`      | On startup only  |
 
 ### 🔒 Security
 
