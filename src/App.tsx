@@ -5,7 +5,8 @@ import styles from './App.module.css'
 import logoWordmark from './assets/logo-wordmark.svg'
 import logoWordmarkPrograms from './assets/logo-wordmark-programs.svg'
 import SessionsPage from './pages/SessionsPage'
-import SettingsPage, { loadSettings, applySettings } from './pages/SettingsPage'
+import SettingsPage from './pages/SettingsPage'
+import { loadSettings, applySettings } from './lib/appSettings'
 import InsightsPage from './pages/InsightsPage'
 import TransferPage from './pages/TransferPage'
 import McpPage from './pages/McpPage'
@@ -17,7 +18,7 @@ const ActivityPage = lazy(() => import('./pages/ActivityPage'))
 const SkillsPage = lazy(() => import('./pages/SkillsPage'))
 const AgentsPage = lazy(() => import('./pages/AgentsPage'))
 const SkillGraphPage = lazy(() => import('./pages/SkillGraphPage'))
-import type { AppSettings } from './pages/SettingsPage'
+import type { AppSettings } from './lib/appSettings'
 
 // Error boundary to catch render errors in page components
 interface EBState { error: Error | null }

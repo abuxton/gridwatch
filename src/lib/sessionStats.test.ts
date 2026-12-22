@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { SessionSummary } from '../types/session'
-import { claudeAgentGroups, effectiveSourceFilter, filterBySource, sourcesPresent, sumCost, type SourceFilterValue } from './sessionStats'
+import { claudeAgentGroups, effectiveSourceFilter, filterBySource, filterByTags, sourcesPresent, sumCost, type SourceFilterValue } from './sessionStats'
 
 let n = 0
 function session(over: Partial<SessionSummary>): SessionSummary {
@@ -20,6 +20,14 @@ describe('filterBySource', () => {
   it('keeps everything for all', () => expect(filterBySource(items, 'all')).toHaveLength(2))
   it('keeps only the chosen source', () => {
     expect(filterBySource(items, 'claude').map((s) => s.source)).toEqual(['claude'])
+  })
+})
+
+describe('filterByTags', () => {
+  const items = [session({ tags: ['a', 'b'] }), session({ tags: ['c'] }), session({ tags: [] })]
+  it('keeps everything when no tag is selected', () => expect(filterByTags(items, new Set())).toHaveLength(3))
+  it('keeps sessions with any selected tag', () => {
+    expect(filterByTags(items, new Set(['b', 'c'])).map((s) => s.tags)).toEqual([['a', 'b'], ['c']])
   })
 })
 

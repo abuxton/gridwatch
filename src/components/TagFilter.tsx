@@ -59,10 +59,3 @@ function TagFilter({ sessions, selectedTags, onChange }: Props) {
 }
 
 export default memo(TagFilter)
-
-export function filterByTags(sessions: SessionSummary[], selectedTags: Set<string>): SessionSummary[] {
-  if (selectedTags.size === 0) return sessions
-  return sessions.filter(s =>
-    (s.tags ?? []).some(t => selectedTags.has(t))
-  )
-}

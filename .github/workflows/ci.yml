@@ -25,6 +25,10 @@ jobs:
         # High+ advisories fail the build; allowlist with reasons in audit-ci.jsonc
         run: npx audit-ci --config audit-ci.jsonc
 
+      - name: Lint
+        # Zero warnings allowed (--max-warnings 0 in package.json).
+        run: npm run lint
+
       - name: Type check & build
         run: npm run build
 
