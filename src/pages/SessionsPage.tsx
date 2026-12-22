@@ -1,4 +1,5 @@
 import { Fragment, useState, useEffect, useRef, useMemo, memo } from 'react'
+import { useLatest } from '../hooks/useLatest'
 import type { MouseEvent as ReactMouseEvent } from 'react'
 import type { SessionSummary, SessionDetail } from '../types/session'
 import SourceFilter from '../components/SourceFilter'
@@ -103,8 +104,13 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
     return () => clearTimeout(timer)
   }, [search])
 
-  // Sync localTags, localNotes, and transfers when selected session changes
+  // Sync localTags, localNotes, and transfers when the selected session changes (by id). The
+  // 30s refresh replaces the object, which must not reset edits in progress, so the other
+  // fields are read from latestSelected.
+  const selectedSessionId = selectedSession?.id
+  const latestSelected = useLatest(selectedSession)
   useEffect(() => {
+    const selectedSession = latestSelected.current
     setLocalTags(selectedSession?.tags ?? [])
     setLocalNotes(selectedSession?.notes ?? '')
     setTransfers([])
@@ -122,21 +128,22 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
         .catch(() => {})
         .finally(() => setDetailLoading(false))
     }
-  }, [selectedSession?.id])
+  }, [selectedSessionId, latestSelected])
 
   // Keep selectedSession in sync when sessions prop updates (e.g. after rename)
-  const selectedIdRef = useRef(selectedSession?.id)
-  selectedIdRef.current = selectedSession?.id
   useEffect(() => {
-    if (!selectedIdRef.current) return
-    const updated = sessions.find(s => s.id === selectedIdRef.current)
-    if (
-      updated &&
-      (updated.updatedAt !== selectedSession?.updatedAt ||
-        updated.summary !== selectedSession?.summary ||
-        updated.pinned !== selectedSession?.pinned ||
-        updated.tags !== selectedSession?.tags)
-    ) setSelectedSession(updated)
+    setSelectedSession((prev) => {
+      if (!prev) return prev
+      const updated = sessions.find((s) => s.id === prev.id)
+      if (
+        updated &&
+        (updated.updatedAt !== prev.updatedAt ||
+          updated.summary !== prev.summary ||
+          updated.pinned !== prev.pinned ||
+          updated.tags !== prev.tags)
+      ) return updated
+      return prev
+    })
   }, [sessions])
 
   // Reconcile optimistic pin overrides once the freshly-loaded sessions agree with them.
@@ -345,9 +352,10 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
   }
 
   // Memoise derived arrays for the detail panel to avoid re-creation on every render
+  const detailMessages = sessionDetail?.userMessages
   const reversedMessages = useMemo(
-    () => sessionDetail ? [...sessionDetail.userMessages].reverse() : [],
-    [sessionDetail?.userMessages]
+    () => detailMessages ? [...detailMessages].reverse() : [],
+    [detailMessages]
   )
   // Render the prompt history incrementally — a long session can hold hundreds of messages,
   // and mounting them all at once is a large DOM and layout cost for content that is
@@ -356,9 +364,10 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
     () => reversedMessages.slice(0, promptLimit),
     [reversedMessages, promptLimit]
   )
+  const detailFiles = sessionDetail?.filesModified
   const visibleFiles = useMemo(
-    () => sessionDetail ? sessionDetail.filesModified.slice(0, 20) : [],
-    [sessionDetail?.filesModified]
+    () => detailFiles ? detailFiles.slice(0, 20) : [],
+    [detailFiles]
   )
 
   return (

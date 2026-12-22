@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback, useMemo, memo } from 'react'
+import { useLatest } from '../hooks/useLatest'
 import SourcePageSwitch from '../components/SourcePageSwitch'
 import ClaudeSkillsView from '../components/ClaudeSkillsView'
 import { marked } from 'marked'
@@ -73,34 +74,35 @@ function SkillsPage({ refreshKey, onNavigateToAgent, focusSkill, onFocusHandled 
     }
   }, [focusSkill, skills, onFocusHandled])
 
+  // Effects below re-run when the selected skill changes (by name), not when the 30s refresh
+  // replaces the object; they read its other fields from latestSelected.
+  const selectedName = selected?.name
+  const latestSelected = useLatest(selected)
+
   // Load file content when selected skill or active file changes
   useEffect(() => {
-    if (!selected) return
+    if (!selectedName) return
     setEditing(false)
     setUnsaved(false)
     setFileLoading(true)
-    window.gridwatchAPI.getSkillFile(selected.name, activeFile).then((content) => {
+    window.gridwatchAPI.getSkillFile(selectedName, activeFile).then((content) => {
       setFileContent(content ?? '')
       setEditorContent(content ?? '')
     }).catch(() => {
       setFileContent('')
       setEditorContent('')
     }).finally(() => setFileLoading(false))
-  }, [selected?.name, activeFile])
+  }, [selectedName, activeFile])
 
   // Keep selected in sync with skills list
   useEffect(() => {
-    if (selected) {
-      const updated = skills.find((s) => s.name === selected.name)
-      if (updated) setSelected(updated)
-      else setSelected(null)
-    }
+    setSelected((prev) => (prev ? skills.find((s) => s.name === prev.name) ?? null : prev))
   }, [skills])
 
   // Sync local tags when selected skill changes
   useEffect(() => {
-    setLocalTags(selected?.tags ?? [])
-  }, [selected?.name])
+    setLocalTags(latestSelected.current?.tags ?? [])
+  }, [selectedName, latestSelected])
 
   // Load custom agents once for relationship linking
   useEffect(() => {
@@ -109,9 +111,9 @@ function SkillsPage({ refreshKey, onNavigateToAgent, focusSkill, onFocusHandled 
 
   // Sync local relations when selected skill changes
   useEffect(() => {
-    setLocalChildSkills(selected?.childSkills ?? [])
-    setLocalLinkedAgents(selected?.linkedAgents ?? [])
-  }, [selected?.name])
+    setLocalChildSkills(latestSelected.current?.childSkills ?? [])
+    setLocalLinkedAgents(latestSelected.current?.linkedAgents ?? [])
+  }, [selectedName, latestSelected])
 
   const addTag = async (tag: string) => {
     const trimmed = tag.trim().toLowerCase().replace(/\s+/g, '-')

@@ -207,17 +207,19 @@ function AgentsPage({ sessions, refreshKey, focusAgent, onFocusHandled }: Agents
   }, [selectedClaudeDefId])
 
   // Load file content when a custom agent file is selected
+  const selectedKind = selected?.kind
+  const customAgentName = selected?.kind === 'custom' ? selected.data.name : null
   useEffect(() => {
-    if (!selected || selected.kind !== 'custom' || !activeFile) {
-      if (selected?.kind !== 'claudeDef') setFileContent('')
+    if (!customAgentName || !activeFile) {
+      if (selectedKind !== 'claudeDef') setFileContent('')
       return
     }
     setFileLoading(true)
-    window.gridwatchAPI.getAgentFile(selected.data.name, activeFile)
+    window.gridwatchAPI.getAgentFile(customAgentName, activeFile)
       .then((content) => setFileContent(content ?? ''))
       .catch(() => setFileContent(''))
       .finally(() => setFileLoading(false))
-  }, [selected?.kind === 'custom' ? selected.data.name : null, activeFile])
+  }, [customAgentName, activeFile, selectedKind])
 
   const agentTypes = useMemo(() => {
     // Built-in and custom agents are Copilot concepts; Claude sessions are listed under their
@@ -244,10 +246,11 @@ function AgentsPage({ sessions, refreshKey, focusAgent, onFocusHandled }: Agents
   }, [agentTypes])
 
   // Keep selection in sync when sessions/agents update
+  const selectedId = selected?.id
   const syncedSelected = useMemo(() => {
-    if (!selected) return null
-    return agentTypes.find((a: AgentType) => a.id === selected.id) ?? null
-  }, [agentTypes, selected?.id])
+    if (!selectedId) return null
+    return agentTypes.find((a: AgentType) => a.id === selectedId) ?? null
+  }, [agentTypes, selectedId])
 
   const handleSelect = (agent: AgentType) => {
     setSelected(agent)
@@ -272,12 +275,13 @@ function AgentsPage({ sessions, refreshKey, focusAgent, onFocusHandled }: Agents
       handleSelect(target)
       onFocusHandled?.()
     }
-  }, [focusAgent, agentTypes])
+  }, [focusAgent, agentTypes, onFocusHandled])
 
+  const agentSessions = displayedAgent?.sessions
   const filteredSessions = useMemo(() => {
-    if (!displayedAgent || displayedAgent.sessions.length === 0) return []
+    if (!agentSessions || agentSessions.length === 0) return []
     const q = sessionSearch.toLowerCase()
-    return displayedAgent.sessions
+    return agentSessions
       .filter((s: SessionSummary) =>
         !q ||
         (s.summary ?? '').toLowerCase().includes(q) ||
@@ -285,26 +289,26 @@ function AgentsPage({ sessions, refreshKey, focusAgent, onFocusHandled }: Agents
         (s.branch ?? '').toLowerCase().includes(q)
       )
       .sort((a: SessionSummary, b: SessionSummary) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
-  }, [displayedAgent?.sessions, sessionSearch])
+  }, [agentSessions, sessionSearch])
 
   // Stats derived from the selected agent's sessions
   const stats = useMemo(() => {
-    if (!displayedAgent || displayedAgent.sessions.length === 0) return null
-    const sorted = [...displayedAgent.sessions].sort(
+    if (!agentSessions || agentSessions.length === 0) return null
+    const sorted = [...agentSessions].sort(
       (a: SessionSummary, b: SessionSummary) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
     )
-    const totalTurns = displayedAgent.sessions.reduce((sum: number, s: SessionSummary) => sum + s.turnCount, 0)
-    const totalMessages = displayedAgent.sessions.reduce((sum: number, s: SessionSummary) => sum + s.userMessageCount, 0)
-    const totalReports = displayedAgent.sessions.reduce((sum: number, s: SessionSummary) => sum + s.researchReportCount, 0)
+    const totalTurns = agentSessions.reduce((sum: number, s: SessionSummary) => sum + s.turnCount, 0)
+    const totalMessages = agentSessions.reduce((sum: number, s: SessionSummary) => sum + s.userMessageCount, 0)
+    const totalReports = agentSessions.reduce((sum: number, s: SessionSummary) => sum + s.researchReportCount, 0)
     return {
-      count: displayedAgent.sessions.length,
+      count: agentSessions.length,
       lastUsed: sorted[0].updatedAt,
       totalTurns,
       totalMessages,
       totalReports,
-      avgTurns: Math.round(totalTurns / displayedAgent.sessions.length),
+      avgTurns: Math.round(totalTurns / agentSessions.length),
     }
-  }, [displayedAgent?.sessions])
+  }, [agentSessions])
 
   return (
     <div className={styles.container}>

@@ -64,11 +64,7 @@ function McpPage({ refreshKey }: { refreshKey?: number }) {
 
   // Keep selection in sync
   useEffect(() => {
-    if (selected) {
-      const updated = servers.find(s => s.name === selected.name)
-      if (updated) setSelected(updated)
-      else setSelected(null)
-    }
+    setSelected((prev) => (prev ? servers.find((s) => s.name === prev.name) ?? null : prev))
   }, [servers])
 
   // Reset tool UI when selection changes
@@ -79,14 +75,15 @@ function McpPage({ refreshKey }: { refreshKey?: number }) {
   }, [selected?.name])
 
   // Group tools by category, filtered by tool search
+  const selectedTools = selected?.tools
   const toolGroups = useMemo(() => {
-    if (!selected) return new Map<string, McpTool[]>()
+    if (!selectedTools) return new Map<string, McpTool[]>()
     const tools = toolSearch
-      ? selected.tools.filter(t => t.name.toLowerCase().includes(toolSearch.toLowerCase()) ||
+      ? selectedTools.filter(t => t.name.toLowerCase().includes(toolSearch.toLowerCase()) ||
           (t.description ?? '').toLowerCase().includes(toolSearch.toLowerCase()))
-      : selected.tools
+      : selectedTools
     return groupTools(tools)
-  }, [selected?.tools, toolSearch])
+  }, [selectedTools, toolSearch])
 
   const filtered = useMemo(() => servers.filter(s =>
     s.name.toLowerCase().includes(search.toLowerCase()) ||

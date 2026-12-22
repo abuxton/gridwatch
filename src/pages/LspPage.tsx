@@ -36,11 +36,7 @@ function LspPage({ refreshKey }: { refreshKey?: number }) {
 
   // Keep selection in sync
   useEffect(() => {
-    if (selected) {
-      const updated = servers.find(s => s.name === selected.name)
-      if (updated) setSelected(updated)
-      else setSelected(null)
-    }
+    setSelected((prev) => (prev ? servers.find((s) => s.name === prev.name) ?? null : prev))
   }, [servers])
 
   const filtered = useMemo(() => servers.filter(s =>
