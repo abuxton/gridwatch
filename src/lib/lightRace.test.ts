@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { SessionSummary } from '../types/session'
-import { buildRacers, planRace, sessionsOnDay, progressAt, mixHex, MAX_RACERS } from './lightRace'
+import { buildRacers, simulateArena, sessionsOnDay, headIndex, mixHex, wallInset, MAX_RACERS, type Racer } from './lightRace'
 
 function s(over: Partial<SessionSummary>): SessionSummary {
   return {
@@ -60,38 +60,79 @@ describe('buildRacers', () => {
   })
 })
 
-describe('planRace', () => {
-  const racers = buildRacers([
-    s({ source: 'claude', agentTypes: ['Explore'], peakTokens: 900_000 }),
-    s({ isResearch: true, peakTokens: 50_000 }),
-    s({ peakTokens: 1_000 }),
-  ])
+function racer(id: string, score: number): Racer {
+  return { id, label: id, source: 'claude', kind: 'claudeSub', sessions: 1, tokens: 1, lastActive: 0, score }
+}
+
+describe('simulateArena', () => {
+  const field = [racer('a', 0.9), racer('b', 0.5), racer('c', 0.2), racer('d', 0.05)]
 
   it('is deterministic for a seed', () => {
-    expect(planRace(racers, 600, 'seed')).toEqual(planRace(racers, 600, 'seed'))
+    expect(simulateArena(field, 80, 50, 'seed')).toEqual(simulateArena(field, 80, 50, 'seed'))
   })
 
-  it('finishes in score order, and every path runs left to right inside its lane', () => {
-    const plan = planRace(racers, 600, '2026-12-22')
-    const order = [...plan.lanes].sort((a, b) => a.finishTime - b.finishTime).map((l) => l.racer.id)
-    expect(order).toEqual(racers.map((r) => r.id))
-    for (const lane of plan.lanes) {
-      const xs = lane.points.map((p) => p.x)
-      expect(xs).toEqual([...xs].sort((a, b) => a - b))
-      expect(xs[xs.length - 1]).toBe(plan.finishX)
-      for (const p of lane.points) {
-        expect(p.y).toBeGreaterThanOrEqual(lane.top)
-        expect(p.y).toBeLessThanOrEqual(lane.top + plan.laneHeight)
-      }
+  it('moves one cell a tick, inside the arena except a crash cell', () => {
+    const arena = simulateArena(field, 80, 50, '2026-12-22')
+    for (const r of arena.riders) {
+      r.path.forEach((c, k) => {
+        if (k === 0) return
+        const p = r.path[k - 1]
+        expect(Math.abs(c.x - p.x) + Math.abs(c.y - p.y)).toBe(1)
+        const lastCell = k === r.path.length - 1
+        // Only a crash cell can be outside (a wall crash, possibly attributed as boxed in).
+        if (!(lastCell && r.crashTick !== null)) {
+          expect(c.x).toBeGreaterThanOrEqual(0)
+          expect(c.y).toBeGreaterThanOrEqual(0)
+          expect(c.x).toBeLessThan(80)
+          expect(c.y).toBeLessThan(50)
+        }
+      })
     }
-    expect(plan.duration).toBe(Math.max(...plan.lanes.map((l) => l.finishTime)))
   })
 
-  it('progressAt clamps between the head start and the finish', () => {
-    const plan = planRace(racers, 600, 'x')
-    const lane = plan.lanes[0]
-    expect(progressAt(lane, plan, 0)).toBe(lane.startX)
-    expect(progressAt(lane, plan, plan.duration + 10)).toBe(plan.finishX)
+  it('never has two riding racers in one cell', () => {
+    const arena = simulateArena(field, 80, 50, 'x')
+    for (let t = 0; t <= arena.ticks; t++) {
+      const riding = arena.riders.filter((r) => r.crashTick === null || r.crashTick > t)
+      const cells = riding.map((r) => { const c = r.path[headIndex(r, t)]; return `${c.x},${c.y}` })
+      expect(new Set(cells).size).toBe(cells.length)
+    }
+  })
+
+  it('ends with one rider left and unique places, the survivor first', () => {
+    const arena = simulateArena(field, 60, 40, 'end')
+    expect(arena.riders.map((r) => r.place).sort()).toEqual([1, 2, 3, 4])
+    const riding = arena.riders.filter((r) => r.crashTick === null)
+    expect(riding.length).toBeLessThanOrEqual(1)
+    if (riding.length === 1) expect(riding[0].place).toBe(1)
+    for (const r of arena.riders.filter((x) => x.crashTick !== null)) {
+      expect(r.cause).not.toBeNull()
+      if (r.cause && 'by' in r.cause) expect(field.map((f) => f.id)).toContain(r.cause.by)
+    }
+  })
+
+  it('closing walls end even a crowded match', () => {
+    const crowd = Array.from({ length: 8 }, (_, i) => racer(`r${i}`, 0.95))
+    const arena = simulateArena(crowd, 190, 48, 'crowd')
+    expect(arena.riders.filter((r) => r.crashTick === null).length).toBeLessThanOrEqual(1)
+    expect(arena.ticks).toBeLessThan(800)
+    expect(wallInset(arena, arena.wallStart - 1)).toBe(0)
+    expect(wallInset(arena, arena.wallStart + arena.wallEvery * 3)).toBe(4)
+  })
+
+  it('a lone racer takes a short lap and wins', () => {
+    const arena = simulateArena([racer('solo', 0.5)], 60, 40, 's')
+    expect(arena.riders[0].place).toBe(1)
+    expect(arena.ticks).toBeGreaterThan(0)
+  })
+
+  it('the higher score usually wins', () => {
+    let strongWins = 0
+    for (let i = 0; i < 30; i++) {
+      const arena = simulateArena([racer('strong', 1), racer('weak', 0.05)], 70, 44, `seed-${i}`)
+      if (arena.riders.find((r) => r.place === 1)?.racer.id === 'strong') strongWins++
+    }
+    expect(strongWins).toBeGreaterThanOrEqual(20)
   })
 })
 
