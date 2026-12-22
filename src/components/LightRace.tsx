@@ -11,11 +11,12 @@ interface Props {
   onClose: () => void
 }
 
-const ROWS = 48
-const MAX_COLS = 200
-const TICKS_PER_SECOND = 45
+/** A small fixed board: matches stay short and the panel stays compact. */
+const COLS = 72
+const ROWS = 28
+const TICKS_PER_SECOND = 60
 /** Ticks a crash flash lasts. */
-const BURST = 14
+const BURST = 10
 
 function readPalette(): RacePalette & { grid: string; dim: string } {
   const s = getComputedStyle(document.documentElement)
@@ -141,8 +142,7 @@ export default function LightRace({ day, sessions, onClose }: Props) {
   const [tick, setTick] = useState(0)
   const reduced = useMemo(() => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false, [])
 
-  const cols = Math.min(MAX_COLS, Math.max(40, Math.floor(width / 9)))
-  const arena = useMemo(() => (width > 0 && racers.length ? simulateArena(racers, cols, ROWS, day) : null), [racers, cols, day, width])
+  const arena = useMemo(() => (width > 0 && racers.length ? simulateArena(racers, COLS, ROWS, day) : null), [racers, day, width])
   const cell = arena ? width / arena.cols : 0
   const labels = useMemo(() => new Map(racers.map((r) => [r.id, r.label])), [racers])
   const colors = useMemo(() => (arena ? racerColors(arena.riders.map((r) => r.racer), readPalette()) : []), [arena])
@@ -208,12 +208,12 @@ export default function LightRace({ day, sessions, onClose }: Props) {
         </div>
       </div>
       <div className={styles.note}>
-        Last one riding wins. One racer per agent that ran this day; tokens, session count and recency set its skill, so stronger agents look further ahead and cut rivals off. If it drags on, the walls close in.
+        Last one riding wins. Tokens, sessions and recency set each agent's skill.
       </div>
       {racers.length === 0 ? (
         <div className={styles.empty}>NO SESSIONS THIS DAY</div>
       ) : (
-        <>
+        <div className={styles.arena}>
           <div ref={wrapRef} className={styles.canvasWrap}>
             <canvas ref={canvasRef} className={styles.canvas} style={{ height: arena ? arena.rows * cell : 0 }} role="img"
               aria-label={`Light race for ${day}: ${standings.map((r) => `${placeLabel(r.place)} ${r.racer.label}`).join(', ')}`} />
@@ -236,7 +236,7 @@ export default function LightRace({ day, sessions, onClose }: Props) {
               )
             })}
           </div>
-        </>
+        </div>
       )}
     </div>
   )
