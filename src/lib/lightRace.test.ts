@@ -113,9 +113,9 @@ describe('simulateArena', () => {
 
   it('closing walls end even a crowded match', () => {
     const crowd = Array.from({ length: 8 }, (_, i) => racer(`r${i}`, 0.95))
-    const arena = simulateArena(crowd, 190, 48, 'crowd')
+    const arena = simulateArena(crowd, 72, 28, 'crowd')
     expect(arena.riders.filter((r) => r.crashTick === null).length).toBeLessThanOrEqual(1)
-    expect(arena.ticks).toBeLessThan(800)
+    expect(arena.ticks).toBeLessThan(300)
     expect(wallInset(arena, arena.wallStart - 1)).toBe(0)
     expect(wallInset(arena, arena.wallStart + arena.wallEvery * 3)).toBe(4)
   })
@@ -128,11 +128,12 @@ describe('simulateArena', () => {
 
   it('the higher score usually wins', () => {
     let strongWins = 0
-    for (let i = 0; i < 30; i++) {
-      const arena = simulateArena([racer('strong', 1), racer('weak', 0.05)], 70, 44, `seed-${i}`)
+    for (let i = 0; i < 40; i++) {
+      const arena = simulateArena([racer('strong', 1), racer('weak', 0.05)], 72, 28, `seed-${i}`)
       if (arena.riders.find((r) => r.place === 1)?.racer.id === 'strong') strongWins++
     }
-    expect(strongWins).toBeGreaterThanOrEqual(20)
+    // Chance alone would be 20 of 40.
+    expect(strongWins).toBeGreaterThanOrEqual(26)
   })
 })
 

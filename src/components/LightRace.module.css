@@ -2,7 +2,7 @@
   background: var(--tron-panel);
   border: 1px solid var(--tron-cyan);
   box-shadow: 0 0 12px color-mix(in srgb, var(--tron-cyan) 20%, transparent);
-  padding: 16px 20px 20px;
+  padding: 12px 16px 14px;
   margin-bottom: 16px;
 }
 
@@ -43,7 +43,7 @@
 }
 
 .note {
-  margin: 8px 0 14px;
+  margin: 4px 0 10px;
   font-size: calc(10 * var(--font-scale, 1) * 1px);
   color: var(--tron-text-dim);
 }
@@ -54,8 +54,16 @@
   letter-spacing: 1px;
 }
 
+.arena {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  align-items: flex-start;
+}
+
 .canvasWrap {
-  min-width: 0;
+  flex: 0 1 576px;
+  min-width: 240px;
   background: var(--tron-bg);
   border: 1px solid var(--tron-border);
 }
@@ -66,10 +74,11 @@
 }
 
 .riders {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
-  gap: 4px 16px;
-  margin-top: 12px;
+  flex: 1 1 260px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 
 .rider {

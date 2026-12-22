@@ -129,10 +129,10 @@ export interface Arena {
 
 const DIRS: Cell[] = [{ x: 1, y: 0 }, { x: 0, y: 1 }, { x: -1, y: 0 }, { x: 0, y: -1 }]
 /** A lone racer gets a short lap; a field stops here if several are still riding. */
-const SOLO_TICKS = 160
-const MAX_TICKS = 1500
-const WALL_START = 600
-const WALL_EVERY = 5
+const SOLO_TICKS = 90
+const MAX_TICKS = 600
+const WALL_START = 200
+const WALL_EVERY = 2
 
 /** How far the walls have closed in by `tick`. */
 export function wallInset(arena: Pick<Arena, 'wallStart' | 'wallEvery'>, tick: number): number {
@@ -239,7 +239,7 @@ export function simulateArena(racers: Racer[], cols: number, rows: number, seed:
     const moves = riding.map((r, i) => {
       const head = r.path[r.path.length - 1]
       const s = r.racer.score
-      const lookahead = Math.round(40 + s * s * 560)
+      const lookahead = Math.round(24 + s * s * 360)
       // The nearest rival, and a point just ahead of it to cut across.
       let target: Cell | null = null
       let best = Infinity
@@ -266,7 +266,7 @@ export function simulateArena(racers: Racer[], cols: number, rows: number, seed:
         // Hugging walls and trails fills space efficiently, which wins endgames.
         value += DIRS.filter((d2) => blocked({ x: next.x + d2.x, y: next.y + d2.y })).length * s * 4
         // Skilled riders read the closing walls and make for the middle.
-        if (racers.length > 1 && tick > WALL_START - 150) value -= (Math.abs(next.x - cols / 2) + Math.abs(next.y - rows / 2)) * s * s * 8
+        if (racers.length > 1 && tick > WALL_START - 60) value -= (Math.abs(next.x - cols / 2) + Math.abs(next.y - rows / 2)) * s * s * 8
         if (d === r.dir) value += 2
         value += random() * (1 + (1 - s) * 8)
         if (value > bestValue) { bestValue = value; choice = d }
