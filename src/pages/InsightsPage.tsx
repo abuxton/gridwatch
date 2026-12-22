@@ -52,9 +52,11 @@ function InsightsPage({ sessions }: Props) {
 
   const analyse = async () => {
     if (!selected || userMessages.length === 0) return
-    const hasKey = await window.gridwatchAPI.hasToken()
-    if (!hasKey) {
-      setError('No GitHub token set. Go to Settings → GitHub Personal Access Token to add one.')
+    // GitHub Models needs a saved token. Anthropic can also use ANTHROPIC_API_KEY or an
+    // `ant auth login` sign-in, which only the request itself can check.
+    const ai = await window.gridwatchAPI.getAiSettings()
+    if (ai.provider === 'github' && !(await window.gridwatchAPI.hasToken())) {
+      setError('No GitHub token set. Go to Settings → GitHub Personal Access Token to add one, or choose Anthropic under AI PROVIDER.')
       return
     }
 

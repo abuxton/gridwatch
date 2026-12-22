@@ -26,18 +26,28 @@
 
 ### Task 1: Scan switches and default source filter (#28)
 **Files:** new `electron/source-settings.ts` and `.test.ts`; modify `electron/main.ts`, `electron/preload.ts`, `src/types/global.d.ts`, `src/lib/sessionStats.ts` (and its test), `src/pages/SettingsPage.tsx`, `SessionsPage.tsx`, `TokensPage.tsx` and `ActivityPage.tsx`.
-- [ ] Write the parser, the validation and `effectiveSourceFilter`, test-first.
-- [ ] In main, load the settings at startup, skip disabled sources in `scanAllSessions`, and add the `app:get-sources` and `app:set-sources` handlers.
-- [ ] Settings → **SOURCES** panel: SCAN COPILOT ON/OFF, SCAN CLAUDE CODE ON/OFF, and DEFAULT FILTER ALL/COPILOT/CLAUDE (disabled unless both sources are on).
-- [ ] Pages start their filter from `loadSettings().defaultSource` and filter using `effectiveSourceFilter`.
-- [ ] Commit: `feat(settings): scan switches and default source filter (#28)`.
+- [x] Write the parser, the validation and `effectiveSourceFilter`, test-first.
+- [x] In main, load the settings at startup, skip disabled sources in `scanAllSessions`, and add the `app:get-sources` and `app:set-sources` handlers.
+- [x] Settings → **SOURCES** panel: SCAN COPILOT ON/OFF, SCAN CLAUDE CODE ON/OFF, and DEFAULT FILTER ALL/COPILOT/CLAUDE (disabled unless both sources are on).
+- [x] Pages start their filter from `loadSettings().defaultSource` and filter using `effectiveSourceFilter`.
+- [x] Commit: `feat(settings): scan switches and default source filter (#28)`.
 
 ### Task 2: Async safeStorage (#20)
 **Files:** new `electron/secret-store.ts` and `.test.ts`; modify `electron/main.ts`.
-- [ ] Tests: save then load round-trips; a missing file loads as `''`; encryption unavailable means a save returns `false`; `shouldReEncrypt` rewrites the file; an empty token deletes the file.
-- [ ] Replace every sync `safeStorage` call (`app:save-token`, `app:load-token`, `app:has-token`, `insights:analyse`).
-- [ ] Commit: `fix(security): move token storage to async safeStorage (#20)`.
+- [x] Tests: save then load round-trips; a missing file loads as `''`; encryption unavailable means a save returns `false`; `shouldReEncrypt` rewrites the file; an empty token deletes the file.
+- [x] Replace every sync `safeStorage` call (`app:save-token`, `app:load-token`, `app:has-token`, `insights:analyse`).
+- [x] Commit: `fix(security): move token storage to async safeStorage (#20)`.
 
 ### Task 3: Anthropic as an AI provider (#29)
-Design is to be confirmed against the current Claude API docs before implementing (see the PR for the decisions).
-- [ ] Commit: `feat(insights): Anthropic as an alternative AI provider (#29)`.
+**Files:** new `electron/ai-provider.ts` and `.test.ts`; modify `electron/main.ts`, `electron/preload.ts`, `src/types/global.d.ts`, `src/pages/SettingsPage.tsx`, `InsightsPage.tsx`, `TransferPage.tsx`, `package.json` (`@anthropic-ai/sdk`) and `tsconfig.json` (adds the `ES2022.Error` lib, for `new Error(msg, { cause })`).
+
+**Decisions:**
+- The provider is stored in `<userData>/gridwatch-ai.json` and defaults to GitHub Models. The Anthropic key goes in `<userData>/gridwatch-anthropic-key.enc`, through the #20 secret store.
+- Credentials, in order: a saved key, then `ANTHROPIC_API_KEY`, then an `ant auth login` sign-in. The last two come from the SDK's no-argument client. GridWatch never reads the sign-in files itself.
+- The request uses `claude-opus-5-5`, streamed and collected with `finalMessage()`, with `max_tokens` 16000 and `effort: 'medium'` set explicitly. Opus 5.5 rejects `temperature`, so it isn't sent.
+- Server-side fallbacks are on (`fallbacks: 'default'`, beta `server-side-fallback-2026-07-01`), so a request Claude declines can be re-run on a fallback model within the same call.
+- `stop_reason` is checked before reading the content: `refusal` reports its category, and `max_tokens` reports a cut-off. Only `text` blocks are read.
+- Insights and Transfer send the same system and user prompts, and both providers' replies go through `parseInsightJson`.
+- When Anthropic is the provider, Insights and Transfer don't pre-check for credentials, because only the request can see a sign-in. SDK errors are mapped to readable messages.
+
+- [x] Commit: `feat(insights): Anthropic as an alternative AI provider (#29)`.

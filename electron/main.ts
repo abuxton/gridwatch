@@ -21,6 +21,8 @@ import { claudeTransferContext } from './claude-context'
 import { parseGridwatchClaudeSettings, readClaudeCodeSettings, validateClaudeDir } from './claude-settings'
 import { parseSourceSettings, validateSourceSettings, type SourceSettings } from './source-settings'
 import { createSecretStore } from './secret-store'
+import { analyseWithAnthropic, parseAiSettings, parseInsightJson, type AiProvider, type AiSettings } from './ai-provider'
+import Anthropic from '@anthropic-ai/sdk'
 import { claudeContextFiles, claudeJsonPath, claudePluginRoots, listClaudeAgents, listClaudeMcpServers, listClaudeSkills, resolveSkillFile } from './claude-config'
 import { archiveClaudeSession, deleteClaudeSession, isPidAlive, liveClaudeSessionIds } from './claude-session-files'
 import { claudeConfigDir, claudeConfigDirSource, setClaudeConfigDirOverride, claudeProjectsDir, listClaudeTranscripts, parseClaudeSubagents, parseClaudeTranscript, type ParsedClaudeSession } from './claude-sessions'
@@ -2060,6 +2062,64 @@ ipcMain.handle('app:load-token', async (): Promise<string> => githubToken.load()
 
 ipcMain.handle('app:has-token', async (): Promise<boolean> => githubToken.has())
 
+// ── IPC: AI provider (Settings → AI PROVIDER, #29) ────────────────────────────
+
+const aiSettingsPath = path.join(app.getPath('userData'), 'gridwatch-ai.json')
+let aiSettings: AiSettings = parseAiSettings(undefined)
+try {
+  aiSettings = parseAiSettings(JSON.parse(fs.readFileSync(aiSettingsPath, 'utf-8')))
+} catch { /* no settings yet: GitHub Models */ }
+
+// Encrypted like the GitHub token, on the async safeStorage API from the start.
+const anthropicKey = createSecretStore(path.join(app.getPath('userData'), 'gridwatch-anthropic-key.enc'), safeStorage)
+
+ipcMain.handle('ai:get-settings', async (): Promise<{ provider: AiProvider; hasAnthropicKey: boolean }> => ({
+  provider: aiSettings.provider,
+  hasAnthropicKey: await anthropicKey.has(),
+}))
+
+ipcMain.handle('ai:set-provider', async (_e, provider: unknown): Promise<{ ok: boolean; error?: string }> => {
+  if (provider !== 'github' && provider !== 'anthropic') return { ok: false, error: 'Unknown provider' }
+  try {
+    await fs.promises.mkdir(path.dirname(aiSettingsPath), { recursive: true })
+    await atomicWriteJsonAsync(aiSettingsPath, { provider })
+  } catch (err) {
+    return { ok: false, error: `Could not save the setting: ${(err as Error).message}` }
+  }
+  aiSettings = { provider }
+  return { ok: true }
+})
+
+ipcMain.handle('ai:save-anthropic-key', async (_e, key: unknown): Promise<boolean> =>
+  anthropicKey.save(typeof key === 'string' ? key.trim() : ''))
+
+/**
+ * A saved key wins. Without one, the SDK's own lookup applies: ANTHROPIC_API_KEY, then an
+ * `ant auth login` sign-in. The key never leaves the main process.
+ */
+async function runAnthropic(system: string, user: string): Promise<unknown> {
+  const key = await anthropicKey.load()
+  let client: Anthropic
+  try {
+    client = key ? new Anthropic({ apiKey: key }) : new Anthropic()
+  } catch (err) {
+    throw new Error('No Anthropic credentials. Add an API key in Settings → AI PROVIDER, or run `ant auth login`.', { cause: err })
+  }
+  try {
+    return await analyseWithAnthropic(client, system, user)
+  } catch (err) {
+    if (err instanceof Anthropic.AuthenticationError) {
+      throw new Error('Anthropic rejected the credentials. Check the API key in Settings, or run `ant auth login` again.', { cause: err })
+    }
+    if (err instanceof Anthropic.RateLimitError) throw new Error('Anthropic rate limit reached. Try again shortly.', { cause: err })
+    if (err instanceof Anthropic.APIError) throw new Error(`Anthropic API error${err.status ? ` ${err.status}` : ''}: ${err.message}`, { cause: err })
+    if (err instanceof Anthropic.AnthropicError && !key) {
+      throw new Error('No Anthropic credentials. Add an API key in Settings → AI PROVIDER, or run `ant auth login`.', { cause: err })
+    }
+    throw err
+  }
+}
+
 // ── IPC: insights:analyse ──────────────────────────────────────────────────
 
 const INSIGHTS_SYSTEM_PROMPT = `You are an expert prompt engineering coach. You analyse prompts sent to GitHub Copilot CLI and provide actionable feedback.
@@ -2095,10 +2155,6 @@ Keep feedback concise and actionable. Max 5 suggestions.`
 ipcMain.handle(
   'insights:analyse',
   async (_e, messages: string[]) => {
-    // Read token internally — never exposed to renderer
-    const token = await githubToken.load()
-    if (!token) throw new Error('No GitHub token configured')
-
     // Truncate each message and cap total to fit within ~6K tokens (leaving room for system prompt + response)
     const MAX_MSGS = 30
     const MAX_CHARS_PER_MSG = 300
@@ -2112,12 +2168,20 @@ ipcMain.handle(
       totalChars += m.length
     }
 
+    const userContent = `Here are the user prompts from this session (${capped.length} of ${messages.length}):\n\n${capped.map((m, i) => `${i + 1}. ${m}`).join('\n\n')}`
+
+    if (aiSettings.provider === 'anthropic') return runAnthropic(INSIGHTS_SYSTEM_PROMPT, userContent)
+
+    // Read token internally — never exposed to renderer
+    const token = await githubToken.load()
+    if (!token) throw new Error('No GitHub token configured')
+
     return new Promise((resolve, reject) => {
       const body = JSON.stringify({
         model: 'gpt-4o-mini',
         messages: [
           { role: 'system', content: INSIGHTS_SYSTEM_PROMPT },
-          { role: 'user', content: `Here are the user prompts from this session (${capped.length} of ${messages.length}):\n\n${capped.map((m, i) => `${i + 1}. ${m}`).join('\n\n')}` },
+          { role: 'user', content: userContent },
         ],
         temperature: 0.3,
         max_tokens: 2000,
@@ -2146,13 +2210,10 @@ ipcMain.handle(
                 reject(new Error(json.error.message || 'GitHub Models API error'))
                 return
               }
-              const content = json.choices?.[0]?.message?.content || ''
-              // Strip markdown code fences if present
-              const cleaned = content.replace(/^```(?:json)?\n?/g, '').replace(/\n?```$/g, '').trim()
-              const result = JSON.parse(cleaned)
-              resolve(result)
+              resolve(parseInsightJson(json.choices?.[0]?.message?.content || ''))
             } catch (err) {
-              reject(new Error(`Failed to parse response: ${(err as Error).message}`))
+              const msg = (err as Error).message
+              reject(new Error(msg.startsWith('Failed to parse response') ? msg : `Failed to parse response: ${msg}`))
             }
           })
         },
