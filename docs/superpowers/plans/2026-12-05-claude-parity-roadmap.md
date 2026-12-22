@@ -20,7 +20,7 @@
 | F3 Source-aware pages | #5 | Done (#24) |
 | F4 Transfer from Claude | #8 | Done (#25) |
 | F5 Claude config surfaces | #12, #13, #14, #15, #26 | Done (#33, #34; #26 decided the F7 settings) |
-| F7 Claude settings | #27 done (#32); #30, #31 in progress; then #28, #20, #29 | Open |
+| F7 Claude settings | #27 done (#32); #30, #31 done (#35); then #28, #20, #29 | Open |
 | F6 Whimsy | #21 | Open, after F7 |
 
 Added after this roadmap was written:

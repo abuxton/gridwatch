@@ -108,8 +108,8 @@ export async function claudePluginRoots(claudeDir: string): Promise<PluginRoot[]
   let orgs: string[] = []
   try { orgs = await fs.promises.readdir(syncedDir) } catch { /* none */ }
   for (const org of orgs) {
-    let entries: string[] = []
-    try { entries = await fs.promises.readdir(path.join(syncedDir, org)) } catch { continue }
+    const entries = await fs.promises.readdir(path.join(syncedDir, org)).catch(() => null)
+    if (!entries) continue
     for (const entry of entries) {
       const root = path.join(syncedDir, org, entry)
       if (!(await isDir(root))) continue
@@ -174,8 +174,9 @@ export async function listClaudeAgents(opts: {
   const out: (ClaudeAgentDef & { filePath: string })[] = []
   const seenFiles = new Set<string>()
   for (const src of sources) {
-    let names: string[] = []
-    try { names = (await fs.promises.readdir(src.dir)).filter((n) => n.endsWith('.md')).sort() } catch { continue }
+    const files = await fs.promises.readdir(src.dir).catch(() => null)
+    if (!files) continue
+    const names = files.filter((n) => n.endsWith('.md')).sort()
     for (const fileName of names) {
       const filePath = path.join(src.dir, fileName)
       if (seenFiles.has(filePath)) continue

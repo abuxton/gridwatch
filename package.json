@@ -57,5 +57,8 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/faesel/gridwatch.git"
+  },
+  "overrides": {
+    "plist": "^5.0.1"
   }
 }
