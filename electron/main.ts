@@ -20,6 +20,7 @@ import { isRevealAllowed } from './reveal-policy'
 import { claudeTransferContext } from './claude-context'
 import { parseGridwatchClaudeSettings, readClaudeCodeSettings, validateClaudeDir } from './claude-settings'
 import { parseSourceSettings, validateSourceSettings, type SourceSettings } from './source-settings'
+import { createSecretStore } from './secret-store'
 import { claudeContextFiles, claudeJsonPath, claudePluginRoots, listClaudeAgents, listClaudeMcpServers, listClaudeSkills, resolveSkillFile } from './claude-config'
 import { archiveClaudeSession, deleteClaudeSession, isPidAlive, liveClaudeSessionIds } from './claude-session-files'
 import { claudeConfigDir, claudeConfigDirSource, setClaudeConfigDirOverride, claudeProjectsDir, listClaudeTranscripts, parseClaudeSubagents, parseClaudeTranscript, type ParsedClaudeSession } from './claude-sessions'
@@ -2049,42 +2050,15 @@ ipcMain.handle('window:close', () => {
 // ── IPC: secure token storage ──────────────────────────────────────────────────
 
 const TOKEN_FILE = path.join(os.homedir(), '.copilot', 'gridwatch-token.enc')
+// Async safeStorage (#20). Tokens saved by earlier versions with the sync API still decrypt.
+const githubToken = createSecretStore(TOKEN_FILE, safeStorage)
 
-ipcMain.handle('app:save-token', async (_e, token: string): Promise<boolean> => {
-  try {
-    if (!safeStorage.isEncryptionAvailable()) return false
-    if (!token) {
-      if (fs.existsSync(TOKEN_FILE)) fs.unlinkSync(TOKEN_FILE)
-      return true
-    }
-    const encrypted = safeStorage.encryptString(token)
-    const dir = path.dirname(TOKEN_FILE)
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
-    fs.writeFileSync(TOKEN_FILE, encrypted)
-    return true
-  } catch {
-    return false
-  }
-})
+ipcMain.handle('app:save-token', async (_e, token: unknown): Promise<boolean> =>
+  githubToken.save(typeof token === 'string' ? token : ''))
 
-ipcMain.handle('app:load-token', async (): Promise<string> => {
-  try {
-    if (!safeStorage.isEncryptionAvailable()) return ''
-    if (!fs.existsSync(TOKEN_FILE)) return ''
-    const encrypted = fs.readFileSync(TOKEN_FILE)
-    return safeStorage.decryptString(encrypted)
-  } catch {
-    return ''
-  }
-})
+ipcMain.handle('app:load-token', async (): Promise<string> => githubToken.load())
 
-ipcMain.handle('app:has-token', async (): Promise<boolean> => {
-  try {
-    return safeStorage.isEncryptionAvailable() && fs.existsSync(TOKEN_FILE)
-  } catch {
-    return false
-  }
-})
+ipcMain.handle('app:has-token', async (): Promise<boolean> => githubToken.has())
 
 // ── IPC: insights:analyse ──────────────────────────────────────────────────
 
@@ -2122,12 +2096,7 @@ ipcMain.handle(
   'insights:analyse',
   async (_e, messages: string[]) => {
     // Read token internally — never exposed to renderer
-    let token = ''
-    try {
-      if (safeStorage.isEncryptionAvailable() && fs.existsSync(TOKEN_FILE)) {
-        token = safeStorage.decryptString(fs.readFileSync(TOKEN_FILE))
-      }
-    } catch { /* ignore */ }
+    const token = await githubToken.load()
     if (!token) throw new Error('No GitHub token configured')
 
     // Truncate each message and cap total to fit within ~6K tokens (leaving room for system prompt + response)
