@@ -19,6 +19,7 @@ import { claudeMetaFile, clearClaudeMetaFiles, countClaudeMetaFiles, parseClaude
 import { isRevealAllowed } from './reveal-policy'
 import { claudeTransferContext } from './claude-context'
 import { parseGridwatchClaudeSettings, readClaudeCodeSettings, validateClaudeDir } from './claude-settings'
+import { parseSourceSettings, validateSourceSettings, type SourceSettings } from './source-settings'
 import { claudeContextFiles, claudeJsonPath, claudePluginRoots, listClaudeAgents, listClaudeMcpServers, listClaudeSkills, resolveSkillFile } from './claude-config'
 import { archiveClaudeSession, deleteClaudeSession, isPidAlive, liveClaudeSessionIds } from './claude-session-files'
 import { claudeConfigDir, claudeConfigDirSource, setClaudeConfigDirOverride, claudeProjectsDir, listClaudeTranscripts, parseClaudeSubagents, parseClaudeTranscript, type ParsedClaudeSession } from './claude-sessions'
@@ -38,6 +39,13 @@ const claudeSettingsPath = path.join(app.getPath('userData'), 'gridwatch-claude-
 try {
   setClaudeConfigDirOverride(parseGridwatchClaudeSettings(JSON.parse(fs.readFileSync(claudeSettingsPath, 'utf-8'))).claudeDir ?? null)
 } catch { /* no settings yet */ }
+
+// Which sources are scanned (Settings → SOURCES). A source that is off is never read.
+const sourceSettingsPath = path.join(app.getPath('userData'), 'gridwatch-sources.json')
+let sourceSettings: SourceSettings = parseSourceSettings(undefined)
+try {
+  sourceSettings = parseSourceSettings(JSON.parse(fs.readFileSync(sourceSettingsPath, 'utf-8')))
+} catch { /* no settings yet: both on */ }
 
 const require = createRequire(import.meta.url)
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -821,18 +829,25 @@ async function scanAllSessions(generation: number): Promise<SessionData[]> {
     const sessionStateDir = path.join(os.homedir(), '.copilot', 'session-state')
     const logDir = path.join(os.homedir(), '.copilot', 'logs')
 
-    let entries: string[]
-    try {
-      entries = (await fs.promises.readdir(sessionStateDir, { withFileTypes: true }))
-        .filter((e) => e.isDirectory())
-        .map((e) => e.name)
-    } catch {
-      // No Copilot sessions — still scan Claude Code sessions below.
-      entries = []
+    // Read once so a settings change mid-scan can't mix the two states.
+    const sources = sourceSettings
+
+    let entries: string[] = []
+    if (sources.copilot) {
+      try {
+        entries = (await fs.promises.readdir(sessionStateDir, { withFileTypes: true }))
+          .filter((e) => e.isDirectory())
+          .map((e) => e.name)
+      } catch {
+        // No Copilot sessions — still scan Claude Code sessions below.
+      }
     }
 
-    // Build the session-id -> token-usage index once from the process logs.
-    const tokenIndex = await buildTokenIndex(logDir)
+    // Build the session-id -> token-usage index once from the process logs (skipped, with the
+    // logs unread, when Copilot scanning is off).
+    const tokenIndex: TokenIndex = sources.copilot
+      ? await buildTokenIndex(logDir)
+      : { index: new Map(), oldestLogTs: null, logsAvailable: false }
 
     // Memoise per-project-root context-cost reads so a repo's copilot-instructions.md is
     // read once per scan rather than once per session sharing that repo.
@@ -1142,7 +1157,7 @@ async function scanAllSessions(generation: number): Promise<SessionData[]> {
     })
 
     const sessions = results.filter((s): s is SessionData => s !== null)
-    sessions.push(...await scanClaudeSessions())
+    if (sources.claude) sessions.push(...await scanClaudeSessions())
 
     // Apply directory-based auto-tag rules (derived, non-destructive).
     // Rules are read once per load and matched against each session's gitRoot ?? cwd.
@@ -1990,6 +2005,25 @@ ipcMain.handle('app:open-item-folder', async (_e, type: string, name: string) =>
     const err = await shell.openPath(target)
     if (err) throw new Error(err)
   }
+})
+
+// ── IPC: Settings → SOURCES ───────────────────────────────────────────────────
+
+ipcMain.handle('app:get-sources', (): SourceSettings => ({ ...sourceSettings }))
+
+ipcMain.handle('app:set-sources', async (_e, raw: unknown): Promise<{ ok: boolean; error?: string }> => {
+  const v = validateSourceSettings(raw)
+  if (!v.ok) return { ok: false, error: v.error }
+  try {
+    await fs.promises.mkdir(path.dirname(sourceSettingsPath), { recursive: true })
+    await atomicWriteJsonAsync(sourceSettingsPath, v.value)
+  } catch (err) {
+    return { ok: false, error: `Could not save the setting: ${(err as Error).message}` }
+  }
+  sourceSettings = v.value
+  invalidateSessionsCache()
+  logTokensCache = null
+  return { ok: true }
 })
 
 // ── IPC: window controls ───────────────────────────────────────────────────────

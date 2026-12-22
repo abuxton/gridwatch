@@ -11,7 +11,8 @@ import {
 import type { SessionSummary } from '../types/session'
 import TagFilter, { filterByTags } from '../components/TagFilter'
 import SourceFilter from '../components/SourceFilter'
-import { filterBySource, formatUSD, sumCost, type SourceFilterValue } from '../lib/sessionStats'
+import { effectiveSourceFilter, filterBySource, formatUSD, sumCost, type SourceFilterValue } from '../lib/sessionStats'
+import { loadSettings } from './SettingsPage'
 import { useThemeColors } from '../hooks/useThemeColors'
 import styles from './ActivityPage.module.css'
 
@@ -198,7 +199,8 @@ const ActivityHeatmap = memo(function ActivityHeatmap({
 
 function ActivityPage({ sessions }: Props) {
   const [selectedTags, setSelectedTags] = useState<Set<string>>(new Set())
-  const [source, setSource] = useState<SourceFilterValue>('all')
+  const [chosenSource, setSource] = useState<SourceFilterValue>(() => loadSettings().defaultSource)
+  const source = useMemo(() => effectiveSourceFilter(chosenSource, sessions), [chosenSource, sessions])
   const colors = useThemeColors()
 
   const filtered = useMemo(() => filterByTags(filterBySource(sessions, source), selectedTags), [sessions, source, selectedTags])
@@ -287,7 +289,7 @@ function ActivityPage({ sessions }: Props) {
   return (
     <div className={styles.page}>
       <div className={styles.pageTitle}>ACTIVITY</div>
-      <SourceFilter sessions={sessions} value={source} onChange={setSource} />
+      <SourceFilter sessions={sessions} value={chosenSource} onChange={setSource} />
       <TagFilter sessions={sessions} selectedTags={selectedTags} onChange={setSelectedTags} />
 
       {/* ── Stats bar ─────────────────────────── */}

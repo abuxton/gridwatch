@@ -17,6 +17,16 @@ export function sourcesPresent(sessions: { source: SessionSource }[]): SessionSo
 }
 
 /**
+ * The filter to actually apply. SourceFilter hides itself unless two sources have sessions, so
+ * a saved default (or an earlier choice) must not keep filtering when it can't be seen or changed.
+ * An unknown value (e.g. a corrupt saved setting) also means all.
+ */
+export function effectiveSourceFilter(value: SourceFilterValue, sessions: { source: SessionSource }[]): SourceFilterValue {
+  if (value !== 'copilot' && value !== 'claude') return 'all'
+  return sourcesPresent(sessions).length < 2 ? 'all' : value
+}
+
+/**
  * Total of Claude Code's recorded cost. Sessions without a recorded cost are counted as
  * missing data, never as $0. Copilot sessions have no cost data and are not counted.
  */

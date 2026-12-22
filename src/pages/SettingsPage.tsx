@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, memo } from 'react'
 import type { AllowedDirectory } from '../types/dirs'
 import type { AutoTagRule } from '../types/autotag'
 import type { ClaudeSettingsInfo } from '../types/session'
+import type { SourceFilterValue } from '../lib/sessionStats'
 import TagInput from '../components/TagInput'
 import styles from './SettingsPage.module.css'
 
@@ -12,6 +13,8 @@ export interface AppSettings {
   theme: 'grid' | 'programs'
   /** Show dollar figures (Claude cost). Token counts are always shown. */
   showCost: boolean
+  /** Starting value of the ALL / COPILOT / CLAUDE filter on every page (when both are scanned). */
+  defaultSource: SourceFilterValue
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -20,6 +23,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   spacing: 'default',
   theme: 'grid',
   showCost: true,
+  defaultSource: 'all',
 }
 
 const STORAGE_KEY = 'gridwatch-settings'
@@ -116,6 +120,22 @@ function SettingsPage({ settings, onChange, onSessionsChanged }: Props) {
   }, [])
 
   useEffect(() => { loadClaude() }, [loadClaude])
+
+  const [sources, setSources] = useState<{ copilot: boolean; claude: boolean } | null>(null)
+  const [sourcesError, setSourcesError] = useState<string | null>(null)
+
+  useEffect(() => { window.gridwatchAPI.getSources().then(setSources).catch(() => {}) }, [])
+
+  const changeSources = async (patch: Partial<{ copilot: boolean; claude: boolean }>) => {
+    if (!sources) return
+    const next = { ...sources, ...patch }
+    setSourcesError(null)
+    const r = await window.gridwatchAPI.setSources(next)
+    if (!r.ok) { setSourcesError(r.error ?? 'Could not change the sources'); return }
+    setSources(next)
+    loadClaude()
+    onSessionsChanged?.()
+  }
 
   const changeClaudeDir = async (dir: string | null) => {
     setClaudeBusy(true)
@@ -383,6 +403,60 @@ function SettingsPage({ settings, onChange, onSessionsChanged }: Props) {
               aria-pressed={settings.showCost === v}
             >
               {v ? 'SHOW' : 'HIDE'}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Sources */}
+      <div className={styles.panel}>
+        <div className={styles.sectionTitle}>SOURCES</div>
+        <div className={styles.description}>
+          Which CLIs GridWatch reads sessions from. A source that is off isn't scanned at all, and its sessions disappear from every page. At least one stays on.
+        </div>
+        {sourcesError && (
+          <div className={styles.dirError}>
+            {sourcesError}
+            <button className={styles.dirErrorDismiss} onClick={() => setSourcesError(null)} aria-label="Dismiss error">×</button>
+          </div>
+        )}
+        {([['copilot', 'SCAN COPILOT SESSIONS'], ['claude', 'SCAN CLAUDE CODE SESSIONS']] as const).map(([key, label]) => (
+          <div key={key}>
+            <div className={styles.description}>{label}</div>
+            <div className={styles.presetRow} role="group" aria-label={label}>
+              {([true, false] as const).map((v) => {
+                // The last source that is on can't be switched off.
+                const other = key === 'copilot' ? 'claude' : 'copilot'
+                const blocked = !v && !!sources && !sources[other]
+                return (
+                  <button
+                    key={String(v)}
+                    className={`${styles.presetBtn} ${styles.presetBtnWide} ${sources?.[key] === v ? styles.presetBtnActive : ''}`}
+                    onClick={() => changeSources({ [key]: v })}
+                    disabled={!sources || blocked}
+                    title={blocked ? 'At least one source must stay on' : undefined}
+                    aria-pressed={sources?.[key] === v}
+                  >
+                    {v ? 'ON' : 'OFF'}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        ))}
+        <div className={styles.description}>
+          DEFAULT FILTER: where the ALL / COPILOT / CLAUDE filter starts on each page. Only applies when both sources are on.
+        </div>
+        <div className={styles.presetRow} role="group" aria-label="Default source filter">
+          {(['all', 'copilot', 'claude'] as const).map((v) => (
+            <button
+              key={v}
+              className={`${styles.presetBtn} ${styles.presetBtnWide} ${settings.defaultSource === v ? styles.presetBtnActive : ''}`}
+              onClick={() => update({ defaultSource: v })}
+              disabled={!sources?.copilot || !sources?.claude}
+              aria-pressed={settings.defaultSource === v}
+            >
+              {v.toUpperCase()}
             </button>
           ))}
         </div>

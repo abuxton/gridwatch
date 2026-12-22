@@ -11,7 +11,8 @@ import {
 import type { SessionSource, SessionSummary } from '../types/session'
 import TagFilter, { filterByTags } from '../components/TagFilter'
 import SourceFilter from '../components/SourceFilter'
-import { filterBySource, formatUSD, sumCost, type SourceFilterValue } from '../lib/sessionStats'
+import { effectiveSourceFilter, filterBySource, formatUSD, sumCost, type SourceFilterValue } from '../lib/sessionStats'
+import { loadSettings } from './SettingsPage'
 import { useThemeColors } from '../hooks/useThemeColors'
 import styles from './TokensPage.module.css'
 
@@ -64,7 +65,8 @@ function TokensPage({ sessions }: Props) {
   const [logTokens, setLogTokens] = useState<LogTokenEntry[]>([])
   const [range, setRange] = useState<TimeRange>('1D')
   const [selectedTags, setSelectedTags] = useState<Set<string>>(new Set())
-  const [source, setSource] = useState<SourceFilterValue>('all')
+  const [chosenSource, setSource] = useState<SourceFilterValue>(() => loadSettings().defaultSource)
+  const source = useMemo(() => effectiveSourceFilter(chosenSource, sessions), [chosenSource, sessions])
   const [loading, setLoading] = useState(true)
   const colors = useThemeColors()
 
@@ -123,7 +125,7 @@ function TokensPage({ sessions }: Props) {
   return (
     <div className={styles.page}>
       <div className={styles.pageTitle}>TOKEN USAGE</div>
-      <SourceFilter sessions={sessions} value={source} onChange={setSource} />
+      <SourceFilter sessions={sessions} value={chosenSource} onChange={setSource} />
       <TagFilter sessions={sessions} selectedTags={selectedTags} onChange={setSelectedTags} />
 
       <div className={styles.statsRow}>

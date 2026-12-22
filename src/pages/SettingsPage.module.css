@@ -59,7 +59,12 @@
   transition: border-color 0.15s, background 0.15s;
 }
 
-.presetBtn:hover {
+.presetBtn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.presetBtn:hover:not(:disabled) {
   border-color: var(--tron-blue);
   background: rgba(0, 128, 255, 0.1);
 }
