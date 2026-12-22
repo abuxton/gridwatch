@@ -66,3 +66,9 @@ export function claudeAgentGroups(sessions: SessionSummary[]): { type: string; s
 export function formatUSD(n: number): string {
   return `$${n > 0 && n < 0.01 ? n.toFixed(4) : n.toFixed(2)}`
 }
+
+/** Sessions with at least one of the selected tags; all sessions when none are selected. */
+export function filterByTags(sessions: SessionSummary[], selectedTags: Set<string>): SessionSummary[] {
+  if (selectedTags.size === 0) return sessions
+  return sessions.filter((s) => (s.tags ?? []).some((t) => selectedTags.has(t)))
+}

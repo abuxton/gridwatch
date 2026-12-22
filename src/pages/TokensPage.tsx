@@ -9,10 +9,10 @@ import {
   ResponsiveContainer,
 } from 'recharts'
 import type { SessionSource, SessionSummary } from '../types/session'
-import TagFilter, { filterByTags } from '../components/TagFilter'
+import TagFilter from '../components/TagFilter'
 import SourceFilter from '../components/SourceFilter'
-import { effectiveSourceFilter, filterBySource, formatUSD, sumCost, type SourceFilterValue } from '../lib/sessionStats'
-import { loadSettings } from './SettingsPage'
+import { effectiveSourceFilter, filterBySource, filterByTags, formatUSD, sumCost, type SourceFilterValue } from '../lib/sessionStats'
+import { loadSettings } from '../lib/appSettings'
 import { useThemeColors } from '../hooks/useThemeColors'
 import styles from './TokensPage.module.css'
 
