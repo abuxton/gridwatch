@@ -141,13 +141,15 @@ Visit the [Releases](https://github.com/faesel/gridwatch/releases) page and down
 
 #### 🍎 macOS: "app cannot be verified" warning
 
-The app is not code-signed, so macOS Gatekeeper will block it on first launch. After dragging GridWatch to Applications, run:
+The app is ad-hoc signed but not notarised by Apple, so macOS Gatekeeper blocks it on first launch. After dragging GridWatch to Applications, open it once. When macOS says it can't verify the app, choose **Done**, then go to **System Settings → Privacy & Security** and click **Open Anyway** next to the GridWatch message. You only need to do this once per version.
+
+If you prefer the terminal, this does the same:
 
 ```bash
 xattr -cr /Applications/GridWatch.app
 ```
 
-Then open GridWatch as normal. You only need to do this once.
+Releases up to 0.42.0 weren't properly signed, so macOS called them "damaged" and offered no **Open Anyway** button. For those, only the `xattr` command works.
 
 #### 🔑 macOS: Keychain access prompt
 
