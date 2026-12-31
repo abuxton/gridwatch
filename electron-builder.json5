@@ -26,7 +26,10 @@
     ],
     "category": "public.app-category.developer-tools",
     "artifactName": "${productName}-Mac-${version}-${arch}.${ext}",
-    "hardenedRuntime": true
+    "hardenedRuntime": true,
+    // "-" ad-hoc signs the whole bundle. Without it only the binary is signed, the seal is
+    // broken, and macOS calls a downloaded copy "damaged" with no way to open it.
+    "identity": "-"
   },
   "dmg": {
     "title": "${productName} ${version}",
