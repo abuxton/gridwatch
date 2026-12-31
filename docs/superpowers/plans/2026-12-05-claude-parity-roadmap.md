@@ -22,10 +22,12 @@
 | F5 Claude config surfaces | #12, #13, #14, #15, #26 | Done (#33, #34; #26 decided the F7 settings) |
 | F7 Claude settings | #27, #28, #20, #29, #30, #31 | Done (#32, #35, #37) |
 | F6 Whimsy | #21 | Done (#41, #43, #44) |
+| F8 Claude desktop | — | In review (`feature/claude-desktop`) |
 
 Added after this roadmap was written:
 - **F7 Claude settings**, which came out of the #26 review.
 - **F6 Whimsy (#21)**, a nice-to-have.
+- **F8 Claude desktop**: desktop Code-tab sessions get DESKTOP and PROJECT/CHAT badges and readable titles; recent claude.ai project messages are recorded by GridWatch; the read-only `gridwatch-claude` CLI and its skill let Claude Code read them. Read-only, macOS only, silent without the desktop app.
 - **#20**, moving `safeStorage` to the async API, has a deadline: it must land before Electron 46. It's in F7 because #29 depends on it.
 
 ## Issue review

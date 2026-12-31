@@ -256,6 +256,20 @@ If Claude Code is installed, its sessions appear alongside Copilot sessions with
 | Token usage                            | `usage` on each assistant message (`input + cache_read + cache_creation` tokens = context occupancy per request)   |
 | Compactions                            | `system` entries with `subtype: compact_boundary` (`compactMetadata.preTokens`) and the following compact summary  |
 
+**Claude desktop app (optional, macOS, read-only):**
+
+If the Claude desktop app is installed, sessions it started show a DESKTOP badge, plus PROJECT (spawned from a claude.ai project thread) or CHAT (started directly in its Code tab). A session the app never named is titled from its project and the first thing you asked. If the app isn't installed, nothing changes. GridWatch never writes to, or locks, the app's files. Its message cache is decoded in a short-lived worker thread, only when the cache files change.
+
+| Data | Source |
+| --- | --- |
+| Desktop Code sessions | `~/Library/Application Support/Claude/claude-code-sessions/<account>/<org>/local_<id>.json` (`cliSessionId` names the Claude Code transcript) |
+| Project names | The app's Local Storage (`…/Claude/Local Storage/leveldb`), its recents list |
+| Recent project messages | The app's claude.ai IndexedDB cache (`…/Claude/IndexedDB/https_claude.ai_0.indexeddb.leveldb`): a partial, recent view |
+
+**`gridwatch-claude` command line tool (macOS):** **Settings → Claude Code → Install command line tool** links `gridwatch-claude` into `~/.local/bin`. It runs with GridWatch's own Electron, so it needs no Node install, and it is read-only. It lets Claude Code in a terminal see desktop data: `gridwatch-claude sessions` (with transcript paths), `gridwatch-claude projects`, and `gridwatch-claude messages --project Ideation --limit 5`. Add `--json` for machine-readable output.
+
+To teach Claude Code when and how to use it, install the bundled skill: `npx skills add abuxton/gridwatch --skill gridwatch-claude` (source: [`skills/gridwatch-claude/SKILL.md`](skills/gridwatch-claude/SKILL.md)).
+
 **GridWatch-specific files (created and managed by GridWatch):**
 
 | Data                       | Source                                                                                                                                                   |
@@ -263,6 +277,7 @@ If Claude Code is installed, its sessions appear alongside Copilot sessions with
 | Archived sessions          | `~/.copilot/session-state-archived/<uuid>/` (moved here by GridWatch archive)                                                                            |
 | Claude session tags / notes | `<app data>/GridWatch/claude-meta/<uuid>.json` (tags, notes, pinned, title; Claude transcripts are never edited) |
 | Archived Claude sessions   | `~/.claude/projects-archived/<encoded-cwd>/<uuid>.jsonl` (+ `<uuid>/` folder), moved here by GridWatch archive |
+| Recorded desktop messages  | `<app data>/GridWatch/claude-desktop/messages.jsonl`: every desktop project message GridWatch has seen, so history outlasts the app's cache |
 | Session tags / custom data | `~/.copilot/session-state/<uuid>/gridwatch.json` (tags, notes, plus a `tokenStats` snapshot so token figures survive Copilot's ~14-day log pruning)              |
 | Skill tags / relationships | `~/.copilot/skills/<name>/gridwatch.json` (custom tags, `childSkills` and `linkedAgents` relationships, plus an `orchestration` block for orchestrator skills)                                              |
 | Orchestrator workflow      | `~/.copilot/skills/<name>/SKILL.md` (a GridWatch-managed block, anchored by `gridwatch:orchestration` markers, is regenerated in place; `SKILL.md.bak` holds the pre-regenerate backup)                          |
