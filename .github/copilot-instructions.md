@@ -52,6 +52,15 @@ Renderer (src/)
 | `~/.copilot/agents/<name>.agent.md` | Custom agent profiles with YAML frontmatter (read-only) |
 | `localStorage` (renderer) | `gridwatch-settings` — zoom, fontSize, spacing |
 
+### Claude desktop app data (read-only, macOS)
+
+Claude Code and Claude desktop sources are listed in the README's **Data sources** section. For the desktop app:
+
+- `electron/claude-desktop.ts` (no Electron imports) reads the desktop app's Code-tab session files, its Local Storage (project names) and its claude.ai IndexedDB cache (recent project messages). It includes a small LevelDB reader, a Snappy decompressor and a V8-format reader. **Never write to, or lock, `~/Library/Application Support/Claude`.** If the folder is missing, every reader returns empty results without logging.
+- `electron/claude-desktop-worker.ts` decodes the cache in a worker thread. `main.ts` starts it only when the cache files' size or mtime change, so the main process never holds the decoding buffers.
+- `<userData>/claude-desktop/messages.jsonl` is GridWatch's append-only record of messages it has seen (the latest line per id wins).
+- `electron/cli.ts` + `bin/gridwatch-claude` are the read-only `gridwatch-claude` command, run with `ELECTRON_RUN_AS_NODE=1`. `skills/gridwatch-claude/SKILL.md` tells Claude Code how to use it. Keep the skill, the CLI's help text and the README in step.
+
 ---
 
 ## Project structure

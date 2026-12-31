@@ -16,7 +16,9 @@ export default defineConfig({
     electron({
       main: {
         // Shortcut of `build.lib.entry`.
-        entry: 'electron/main.ts',
+        // cli.ts is the read-only gridwatch-claude command, run by bin/gridwatch-claude.
+        // claude-desktop-worker.ts decodes the desktop app's cache in a worker thread.
+        entry: ['electron/main.ts', 'electron/cli.ts', 'electron/claude-desktop-worker.ts'],
       },
       preload: {
         // Shortcut of `build.rollupOptions.input`.

@@ -111,6 +111,8 @@ export type SessionSource = 'copilot' | 'claude';
 export interface SessionSummary {
   id: string;
   source: SessionSource;
+  /** Claude only: started from the Claude desktop app, by a project thread or directly in the Code tab. */
+  desktop?: 'project' | 'chat';
   cwd: string;
   gitRoot?: string;
   repository?: string;

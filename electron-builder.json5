@@ -13,6 +13,10 @@
     "dist",
     "dist-electron"
   ],
+  // The gridwatch-claude launcher must sit outside app.asar to be executable.
+  "extraResources": [
+    { "from": "bin", "to": "bin" }
+  ],
   "mac": {
     "target": [
       {
