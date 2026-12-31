@@ -54,6 +54,13 @@ function SettingsPage({ settings, onChange, onSessionsChanged }: Props) {
   const [claudeBusy, setClaudeBusy] = useState(false)
   const [confirmClearMeta, setConfirmClearMeta] = useState(false)
   const [metaMessage, setMetaMessage] = useState<string | null>(null)
+  const [cliMessage, setCliMessage] = useState<string | null>(null)
+
+  const installCli = async () => {
+    const r = await window.gridwatchAPI.installClaudeCli()
+    if (!r.ok) setClaudeError(r.error ?? 'Could not install the command line tool')
+    else setCliMessage(`Installed ${r.path}. If the command isn't found, add ~/.local/bin to your PATH.`)
+  }
 
   const clearClaudeMeta = async () => {
     setConfirmClearMeta(false)
@@ -671,6 +678,12 @@ function SettingsPage({ settings, onChange, onSessionsChanged }: Props) {
               <button className={styles.dirAddBtn} onClick={() => setConfirmClearMeta(false)}>CANCEL</button>
             </div>
           )}
+
+          <div className={styles.description} style={{ marginTop: 12 }}>
+            COMMAND LINE TOOL · <code>gridwatch-claude</code> gives Claude Code in a terminal read-only access to Claude desktop sessions, projects and recent messages. Installs a link in ~/.local/bin (macOS).
+            {cliMessage && <><br />{cliMessage}</>}
+          </div>
+          <button className={styles.dirAddBtn} onClick={() => void installCli()}>INSTALL COMMAND LINE TOOL</button>
 
           <div className={styles.description} style={{ marginTop: 12 }}>
             ADDITIONAL DIRECTORIES · read-only; manage them in Claude Code with /permissions

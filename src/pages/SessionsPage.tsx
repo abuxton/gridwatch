@@ -12,6 +12,10 @@ import styles from './SessionsPage.module.css'
 const PAGE_SIZE = 20
 const PROMPT_PAGE_SIZE = 25 // prompt-history messages rendered per "show more" step
 const SEARCH_DEBOUNCE_MS = 250
+const DESKTOP_KIND_HINT = {
+  project: 'Spawned from a claude.ai project thread',
+  chat: 'Started directly in the desktop app’s Code tab',
+} as const
 
 interface Props {
   sessions: SessionSummary[]
@@ -482,6 +486,10 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
                   {session.source === 'claude' && (
                     <span className={styles.claudeBadge}>CLAUDE</span>
                   )}
+                  {session.desktop && (<>
+                    <span className={styles.claudeBadge} title="Started in the Claude desktop app">DESKTOP</span>
+                    <span className={styles.claudeBadge} title={DESKTOP_KIND_HINT[session.desktop]}>{session.desktop.toUpperCase()}</span>
+                  </>)}
                   {session.isResearch && (
                     <span className={styles.researchBadge}>RESEARCH</span>
                   )}
@@ -556,6 +564,10 @@ function SessionsPage({ sessions, onSessionRenamed }: Props) {
                   {isClaude && (
                     <span className={styles.claudeBadgeDetail} title="Claude Code session">CLAUDE</span>
                   )}
+                  {selectedSession.desktop && (<>
+                    <span className={styles.claudeBadgeDetail} title="Started in the Claude desktop app">DESKTOP</span>
+                    <span className={styles.claudeBadgeDetail} title={DESKTOP_KIND_HINT[selectedSession.desktop]}>{selectedSession.desktop.toUpperCase()}</span>
+                  </>)}
                   {selectedSession.isResearch && (
                     <span className={styles.researchBadgeDetail}>RESEARCH</span>
                   )}

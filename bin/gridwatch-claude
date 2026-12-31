@@ -1,0 +1,8 @@
+#!/bin/sh
+# Read-only access to Claude desktop app data. Runs GridWatch's bundled CLI with GridWatch's own
+# Electron in Node mode, so no separate Node install is needed. Linked into ~/.local/bin from
+# GridWatch → Settings → Claude Code → Install command line tool.
+set -eu
+self=$(readlink "$0" || echo "$0")
+resources=$(cd "$(dirname "$self")/.." && pwd)
+ELECTRON_RUN_AS_NODE=1 exec "$resources/../MacOS/GridWatch" "$resources/app.asar/dist-electron/cli.js" "$@"

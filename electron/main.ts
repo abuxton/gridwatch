@@ -16,6 +16,8 @@ import type { AllowedDirectory } from '../src/types/dirs'
 import type { AutoTagRule } from '../src/types/autotag'
 import type { OrchestrationConfig, OrchestrationStatus } from '../src/types/skill'
 import { claudeMetaFile, clearClaudeMetaFiles, countClaudeMetaFiles, parseClaudeMeta } from './claude-meta'
+import { claudeDesktopCacheDir, claudeDesktopLocalStorageDir, desktopRecordFile, levelDbFingerprint, projectSessionTitle, readDesktopSessions, recordMessages, type DesktopMessage, type DesktopProject } from './claude-desktop'
+import { Worker } from 'node:worker_threads'
 import { isRevealAllowed } from './reveal-policy'
 import { claudeTransferContext } from './claude-context'
 import { parseGridwatchClaudeSettings, readClaudeCodeSettings, validateClaudeDir } from './claude-settings'
@@ -1300,6 +1302,29 @@ ipcMain.handle('claude:clear-meta', async (): Promise<{ ok: boolean; removed?: n
   }
 })
 
+// Links the bundled, read-only gridwatch-claude launcher into ~/.local/bin, the way VS Code
+// installs `code`. Never replaces a file or link that isn't GridWatch's own.
+ipcMain.handle('claude:install-cli', async (): Promise<{ ok: boolean; path?: string; error?: string }> => {
+  if (process.platform !== 'darwin') return { ok: false, error: 'The command line tool is macOS only.' }
+  if (!app.isPackaged) return { ok: false, error: 'Install it from the packaged app. In development run: ELECTRON_RUN_AS_NODE=1 npx electron dist-electron/cli.js' }
+  const target = path.join(process.resourcesPath, 'bin', 'gridwatch-claude')
+  const binDir = path.join(os.homedir(), '.local', 'bin')
+  const link = path.join(binDir, 'gridwatch-claude')
+  try {
+    const existing = await fs.promises.lstat(link).catch(() => null)
+    if (existing) {
+      const ours = existing.isSymbolicLink() && (await fs.promises.readlink(link)).endsWith(path.join('bin', 'gridwatch-claude'))
+      if (!ours) return { ok: false, error: `${link} already exists and isn't GridWatch's. Remove it, then try again.` }
+      await fs.promises.unlink(link)
+    }
+    await fs.promises.mkdir(binDir, { recursive: true })
+    await fs.promises.symlink(target, link)
+    return { ok: true, path: link }
+  } catch (err) {
+    return { ok: false, error: (err as Error).message }
+  }
+})
+
 ipcMain.handle('claude:set-dir', async (_e, dir: unknown): Promise<{ ok: boolean; error?: string }> => {
   let value: string | null = null
   if (dir !== null) {
@@ -1391,8 +1416,47 @@ ipcMain.handle('claude:get-skill-file', async (_e, id: unknown, rel: unknown): P
   return file ? readTextMaybe(file) : null
 })
 
+// The desktop app's message cache forgets older messages, so GridWatch keeps its own copy.
+// It is re-read only when the cache's files change, and one recording runs at a time.
+let desktopCacheFp: string | null = null
+let desktopRecording: Promise<void> | null = null
+const desktopSeen = new Map<string, number>()
+/** claude.ai project titles by channel id, for naming project-spawned sessions. */
+let desktopProjects = new Map<string, string>()
+
+function readDesktopInWorker(): Promise<{ messages: DesktopMessage[]; projects: DesktopProject[] }> {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(path.join(__dirname, 'claude-desktop-worker.js'))
+    worker.once('message', resolve)
+    worker.once('error', reject)
+    worker.once('exit', (code) => { if (code !== 0) reject(new Error(`desktop worker exited with code ${code}`)) })
+  })
+}
+
+function recordDesktopMessages(): void {
+  if (desktopRecording) return
+  desktopRecording = (async () => {
+    const [cacheFp, storageFp] = await Promise.all([levelDbFingerprint(claudeDesktopCacheDir()), levelDbFingerprint(claudeDesktopLocalStorageDir())])
+    // No desktop app (or never signed in): nothing to read, and nothing to say.
+    if (cacheFp === null && storageFp === null) return
+    const fp = `${cacheFp}#${storageFp}`
+    if (fp === desktopCacheFp) return
+    const { messages, projects } = await readDesktopInWorker()
+    await recordMessages(desktopRecordFile(app.getPath('userData')), messages, desktopSeen)
+    const titles = new Map(projects.map((p) => [p.id, p.title]))
+    const renamed = titles.size !== desktopProjects.size || [...titles].some(([id, t]) => desktopProjects.get(id) !== t)
+    desktopProjects = titles
+    desktopCacheFp = fp
+    if (renamed) invalidateSessionsCache()
+  })()
+    .catch((err) => console.error('[claude-desktop] recording failed:', err))
+    .finally(() => { desktopRecording = null })
+}
+
 async function scanClaudeSessions(): Promise<SessionData[]> {
-  const transcripts = await listClaudeTranscripts()
+  recordDesktopMessages()
+  const [transcripts, desktopSessions] = await Promise.all([listClaudeTranscripts(), readDesktopSessions()])
+  const desktopByTranscript = new Map(desktopSessions.map((d) => [d.cliSessionId, d]))
   // CLAUDE.md files and project memory are shared by every session in a project, so read them
   // once per (cwd, project folder) per scan.
   const contextCostCache = new Map<string, Promise<{ items: ContextCostItem[]; totalTokens: number }>>()
@@ -1446,13 +1510,16 @@ async function scanClaudeSessions(): Promise<SessionData[]> {
       const metaText = await readTextMaybe(sessionMetaPath(id))
       if (metaText !== null) { try { metaRaw = JSON.parse(metaText) } catch { /* corrupt: treat as empty */ } }
       const meta = parseClaudeMeta(metaRaw)
+      const desktop = desktopByTranscript.get(id)
 
       return {
         id,
         source: 'claude',
+        desktop: desktop && (desktop.fromProject ? 'project' : 'chat'),
         cwd: parsed.cwd,
         branch: parsed.branch,
-        summary: meta.title ?? parsed.title,
+        summary: meta.title ?? parsed.title ?? desktop?.title
+          ?? (desktop && parsed.userMessages[0] ? projectSessionTitle(parsed.userMessages[0].content, desktopProjects) : undefined),
         summaryCount: 0,
         createdAt,
         updatedAt,
@@ -1504,6 +1571,7 @@ function toSummary(s: SessionData): SessionSummary {
   return {
     id: s.id,
     source: s.source,
+    desktop: s.desktop,
     cwd: s.cwd,
     gitRoot: s.gitRoot,
     repository: s.repository,

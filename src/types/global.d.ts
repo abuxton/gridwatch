@@ -77,6 +77,7 @@ declare global {
       getClaudeAgentFile: (id: string) => Promise<string | null>;
       setClaudeDir: (dir: string | null) => Promise<{ ok: boolean; error?: string }>;
       clearClaudeMeta: () => Promise<{ ok: boolean; removed?: number; error?: string }>;
+      installClaudeCli: () => Promise<{ ok: boolean; path?: string; error?: string }>;
 
       // MCP
       getMcpServers: () => Promise<McpServerData[]>;
