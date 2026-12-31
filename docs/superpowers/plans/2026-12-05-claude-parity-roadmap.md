@@ -22,7 +22,7 @@
 | F5 Claude config surfaces | #12, #13, #14, #15, #26 | Done (#33, #34; #26 decided the F7 settings) |
 | F7 Claude settings | #27, #28, #20, #29, #30, #31 | Done (#32, #35, #37) |
 | F6 Whimsy | #21 | Done (#41, #43, #44) |
-| F8 Claude desktop | — | In review (`feature/claude-desktop`) |
+| F8 Claude desktop | — | Done (#46) |
 
 Added after this roadmap was written:
 - **F7 Claude settings**, which came out of the #26 review.
